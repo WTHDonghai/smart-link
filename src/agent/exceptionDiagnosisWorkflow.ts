@@ -36,7 +36,7 @@ import {
 import type { NotificationDeduplicator } from './notificationDeduplicator';
 import {
   buildIncidentNotificationText,
-  sendAgentNotificationText,
+  sendAgentNotification,
   type NotificationSendResult,
 } from '@/src/services/notificationApi';
 import type { AgentNotificationConfig } from '@/src/config/agentNotificationConfig';
@@ -202,7 +202,11 @@ export interface ExceptionDiagnosisOptions {
   deduplicator: NotificationDeduplicator;
   /** 测试注入点：仅替换外部网络 I/O */ 
   modelCall?: (input: ModelCallInput) => Promise<ModelCallResult>;
-  notifySend?: (config: AgentNotificationConfig, text: string) => Promise<NotificationSendResult>;
+  notifySend?: (
+    config: AgentNotificationConfig,
+    text: string,
+    options?: { requestId?: string }
+  ) => Promise<NotificationSendResult>;
   now?: () => number;
 }
 
@@ -256,7 +260,7 @@ export async function runExceptionDiagnosis(
       }
       return callChatCompletion(options.endpoint, input);
     });
-  const notifySend = options.notifySend ?? sendAgentNotificationText;
+  const notifySend = options.notifySend ?? sendAgentNotification;
 
   const dedupKey = {
     channelCode: incident.channelCode,
@@ -437,7 +441,41 @@ export async function runExceptionDiagnosis(
     };
   }
 
-  const notifyResult = await notifySend(options.notification, notifyText);
+  // X-Request-ID 取 incidentId：每次诊断的 incidentId 唯一，因此每次发送都是服务端眼中的新请求，
+  // 不会撞上 10 秒重复提交保护；同一 incident 不存在重试路径（去重窗口负责抑制重复告警）。
+  let notifyResult: NotificationSendResult;
+  try {
+    notifyResult = await notifySend(options.notification, notifyText, { requestId: incident.incidentId });
+  } catch (error) {
+    // 通知客户端自身抛错（配置/契约非法、文案构造异常）：工作流不得因此中断而无审计，
+    // 如实落追踪并归入 notify_failed；未发起有效投递，不登记去重窗口（下次异常可再尝试）。
+    // 审计落盘失败不得吞掉诊断结论：两者都记入 failureReason，结果照常返回。
+    const reason = describeErrorMessage(error);
+    emitter.emit({
+      kind: 'notification',
+      phase: 'failed',
+      level: 'ERROR',
+      summary: `通知发送异常: ${reason}`,
+    });
+    let auditFailure = '';
+    try {
+      await emitter.emitCritical({
+        kind: 'run',
+        phase: 'failed',
+        outcomeCode: 'notify_send_threw',
+        summary: '异常诊断完成但通知发送异常',
+      });
+    } catch (auditError) {
+      auditFailure = `；追踪落盘失败: ${describeErrorMessage(auditError)}`;
+    }
+    return {
+      incidentId: incident.incidentId,
+      outcome: 'notify_failed',
+      conclusion,
+      notifyDetail: reason,
+      failureReason: `${reason}${auditFailure}`,
+    };
+  }
   // 未知（unknown）状态同样登记去重窗口：避免传输结果不明时反复轰炸；窗口后可再次提醒
   if (notifyResult.status !== 'failed') {
     options.deduplicator.record(dedupKey, now());

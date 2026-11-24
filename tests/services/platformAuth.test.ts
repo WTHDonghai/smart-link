@@ -356,22 +356,38 @@ describe('platformAuth - PlatformAuthService 核心流程与并发单飞', () =>
     };
     saveTokensToStorage(existingTokens);
 
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        access_token: 'new-refreshed-access-token',
-        refresh_token: 'new-refreshed-token',
-        expires_in: 3600,
-        token_type: 'bearer',
-      }),
-    } as unknown as Response);
+    let refreshRequestBody = '';
+    globalThis.fetch = vi.fn().mockImplementation(async (
+      _input: unknown,
+      init?: { body?: string | URLSearchParams }
+    ) => {
+      const rawBody = init?.body;
+      refreshRequestBody = typeof rawBody === 'string' ? rawBody : String(rawBody ?? '');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: 'new-refreshed-access-token',
+          refresh_token: 'new-refreshed-token',
+          expires_in: 3600,
+          token_type: 'bearer',
+        }),
+      } as unknown as Response;
+    });
 
     const refreshed = await service.refreshTokens(existingTokens);
     expect(refreshed.accessToken).toBe('new-refreshed-access-token');
 
     const stored = loadTokensFromStorage();
     expect(stored?.accessToken).toBe('new-refreshed-access-token');
+
+    // 续期请求必须携带 client_id（RFC 6749 §6，与 device_code 授权同标识）：
+    // 缺失会被平台网关以业务码 2004「认证信息错误或无效」拒绝
+    const formParams = new URLSearchParams(refreshRequestBody);
+    expect(formParams.get('grant_type')).toBe('refresh_token');
+    expect(formParams.get('client_id')).toBe('TOOLS');
+    expect(formParams.get('refresh_token')).toBe('valid-refresh-token');
+    expect(formParams.get('scope')).toBe('all');
   });
 
   it('refreshTokens 在服务端返回 HTTP 200 带业务错误 { success: false, code: 2004, msg: "认证信息错误或无效" } 时判定为终端致命失效并清空存储', async () => {

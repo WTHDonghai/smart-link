@@ -11,8 +11,7 @@
  * Fail-Fast：功能开关开启而远端配置的必要字段缺失时立即抛错并逐项列明缺失项，禁止用占位值兜底推进。
  */
 
-import { PROCESS_ENV_KEYS } from '@/src/types/env';
-import { type EnvSource, readTrimmedEnv, isEnabledEnvValue } from '@/src/config/agentEnvReader';
+import { type EnvSource, readTrimmedEnv, isEnabledEnvValue, readPositiveIntEnv } from '@/src/config/agentEnvReader';
 import {
   readRemoteConfigExtraString,
   type CachedRemoteAgentAiConfig,
@@ -47,20 +46,6 @@ export function readAgentFeatureSwitches(env: EnvSource = process.env): {
   };
 }
 
-function readPositiveInt(
-  env: EnvSource,
-  keyName: keyof typeof PROCESS_ENV_KEYS,
-  fallback: number
-): number {
-  const raw = readTrimmedEnv(env, keyName);
-  if (!raw) return fallback;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    throw new Error(`环境变量 ${PROCESS_ENV_KEYS[keyName]} 必须为正整数，当前值非法: ${raw}`);
-  }
-  return parsed;
-}
-
 /**
  * 合并远端租户配置与本地非敏感缺省值，得到两个 Agent 任务实际使用的运行配置。
  *
@@ -88,7 +73,7 @@ export function resolveAgentModelConfig(
       remote.payload.model ||
       readTrimmedEnv(env, 'agentDiagnosisModel'),
     timeoutMs: remote.payload.timeoutSeconds * 1000,
-    maxConcurrency: readPositiveInt(
+    maxConcurrency: readPositiveIntEnv(
       env,
       'agentModelMaxConcurrency',
       DEFAULT_AGENT_MODEL_MAX_CONCURRENCY

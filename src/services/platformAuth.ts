@@ -467,6 +467,10 @@ export class PlatformAuthService {
 
     const form = new URLSearchParams({
       grant_type: 'refresh_token',
+      // RFC 6749 §6：refresh_token 授权必须携带 client_id；平台网关对缺失
+      // client_id 的续期请求直接返回业务码 2004「认证信息错误或无效」，
+      // 与 device_code 授权保持同一客户端标识
+      client_id: PLATFORM_OAUTH_CLIENT_ID,
       refresh_token: currentTokens.refreshToken,
       scope: PLATFORM_OAUTH_SCOPE,
     });

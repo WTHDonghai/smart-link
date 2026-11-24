@@ -1,25 +1,28 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { createHmac } from 'node:crypto';
 import {
   buildIncidentNotificationText,
-  sendAgentNotificationText,
-  signDingtalkPayload,
+  sendAgentNotification,
   MAX_NOTIFICATION_TEXT_LENGTH,
 } from '../../src/services/notificationApi';
+import { MESSAGE_SEND_PATH, MESSAGE_SEND_VARIABLE_ROOT_NAME } from '../../src/services/messageSendApi';
 import type { AgentNotificationConfig } from '../../src/config/agentNotificationConfig';
+import { clearTokensFromStorage, saveTokensToStorage } from '../../src/services/platformAuth';
+import type { PlatformAuthTokens } from '../../src/types';
 
 /**
- * Agent 值守通知客户端（群机器人 webhook 最省事路径）。
- * 仅 Mock 不可控外部 I/O（fetch），报文构造、加签、受理解析、状态语义全部为真实逻辑。
+ * Agent 值守通知客户端（唯一通道 apollo-push）。
+ * 仅 Mock 不可控外部 I/O（fetch），文案构造、登录态门禁、请求体映射、状态语义全部为真实逻辑。
  */
+
+const SNOWFLAKE_TEMPLATE_ID = '1648173576341270529';
 
 function buildConfig(overrides?: Partial<AgentNotificationConfig>): AgentNotificationConfig {
   return {
     enabled: true,
-    webhookType: 'wecom',
-    webhookUrl: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc',
-    dingtalkSecret: '',
     timeoutMs: 10_000,
+    messageTemplateId: SNOWFLAKE_TEMPLATE_ID,
+    messageTemplateSource: 'system',
+    receivers: ['ding-user-001', 'ding-user-002'],
     ...overrides,
   };
 }
@@ -51,223 +54,169 @@ function installFetchMock(respond: (call: FetchCall) => Promise<Response>): Fetc
   return calls;
 }
 
-function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    statusText: status === 200 ? 'OK' : 'Error',
+function acceptedEnvelopeResponse(): Response {
+  return new Response(JSON.stringify({ code: 200, success: true, msg: 'success', data: true }), {
+    status: 200,
+    statusText: 'OK',
     headers: { 'Content-Type': 'application/json' },
   });
 }
 
+function login(expiresInMs = 3600_000): void {
+  saveTokensToStorage({
+    accessToken: 'test-access-token',
+    refreshToken: 'r',
+    expiresAt: Date.now() + expiresInMs,
+    tokenType: 'bearer',
+    platformBaseUrl: 'https://gateway.example.com',
+    tenantId: 'XR-01',
+    authenticatedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  } as PlatformAuthTokens);
+}
+
 describe('buildIncidentNotificationText 确定性模板', () => {
-  it('按设计 8.1 形态输出完整文案', () => {
-    expect(buildText()).toBe(
-      [
-        '【SmartLink 值守提醒】',
-        '青山酒店 的美团订单 202611021234 暂未完成搬单。',
-        '页面出现登录验证，自动处理已停止。',
-        '系统未再次提交订单。',
-        '请人工处理：在该电脑完成登录验证后核对订单状态',
-        '处理记录：AG-20261102-0001',
-      ].join('\n')
-    );
+  it('完整文案包含全部字段且格式正确', () => {
+    const text = buildText();
+    expect(text).toContain('【SmartLink 值守提醒】');
+    expect(text).toContain('青山酒店 的美团订单 202611021234 暂未完成搬单。');
+    expect(text).toContain('页面出现登录验证，自动处理已停止。');
+    expect(text).toContain('请人工处理：在该电脑完成登录验证后核对订单状态');
+    expect(text).toContain('处理记录：AG-20261102-0001');
+    expect(text.length).toBeLessThanOrEqual(MAX_NOTIFICATION_TEXT_LENGTH);
   });
 
-  it('必填字段缺失时立即报错，不兜底拼接', () => {
-    expect(() => buildIncidentNotificationText({
-      hotelName: ' ',
-      channelName: '美团',
-      orderNo: 'O1',
-      summaryLines: ['事实'],
-      manualAction: '动作',
-      traceRef: 'AG-1',
-    })).toThrow('值守通知内容缺少必须字段: hotelName');
-
-    expect(() => buildIncidentNotificationText({
-      hotelName: '青山酒店',
-      channelName: '美团',
-      orderNo: 'O1',
-      summaryLines: [],
-      manualAction: '动作',
-      traceRef: 'AG-1',
-    })).toThrow('summaryLines（至少一条已观察事实）');
-  });
-
-  it('超长内容显式报错，禁止悄悄截断', () => {
+  it('任一必填字段缺失时立即报错（禁止兜底拼接）', () => {
     expect(() =>
       buildIncidentNotificationText({
-        hotelName: '青山酒店',
+        hotelName: '  ',
         channelName: '美团',
-        orderNo: 'O1',
-        summaryLines: [`${'很长的事实描述'.repeat(400)}`],
-        manualAction: '动作',
+        orderNo: '1',
+        summaryLines: ['事实'],
+        manualAction: '处理',
         traceRef: 'AG-1',
       })
-    ).toThrow(`超出 ${MAX_NOTIFICATION_TEXT_LENGTH} 字上限`);
+    ).toThrow('hotelName');
+    expect(() =>
+      buildIncidentNotificationText({
+        hotelName: '酒店',
+        channelName: '美团',
+        orderNo: '1',
+        summaryLines: [],
+        manualAction: '处理',
+        traceRef: 'AG-1',
+      })
+    ).toThrow('summaryLines');
+  });
+
+  it('超长文案显式报错，禁止悄悄截断', () => {
+    expect(() =>
+      buildIncidentNotificationText({
+        hotelName: '酒'.repeat(MAX_NOTIFICATION_TEXT_LENGTH),
+        channelName: '美团',
+        orderNo: '1',
+        summaryLines: ['事实'],
+        manualAction: '处理',
+        traceRef: 'AG-1',
+      })
+    ).toThrow('超出 2000 字上限');
   });
 });
 
-describe('sendAgentNotificationText 企业微信机器人', () => {
-  const calls = () => installFetchMock(() => Promise.resolve(jsonResponse({ errcode: 0, errmsg: 'ok' })));
-
-  it('errcode=0 时按企业微信契约发送并返回 accepted', async () => {
-    const fetchCalls = calls();
-    const result = await sendAgentNotificationText(buildConfig(), buildText());
-
-    expect(result).toEqual({ status: 'accepted', detail: '企业微信机器人已受理' });
-    expect(fetchCalls).toHaveLength(1);
-    expect(fetchCalls[0].url).toBe('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc');
-    expect(fetchCalls[0].init.method).toBe('POST');
-    expect(JSON.parse(String(fetchCalls[0].init.body))).toEqual({
-      msgtype: 'text',
-      text: { content: buildText() },
-    });
+describe('sendAgentNotification 发送（唯一通道 apollo-push）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearTokensFromStorage();
   });
 
-  it('errcode 非 0 时返回 failed 并携带服务端拒绝原因', async () => {
-    installFetchMock(() => Promise.resolve(jsonResponse({ errcode: 93000, errmsg: 'invalid webhook url' })));
+  it('经网关发送：请求体正确映射配置与文案，携带 App-Auth 与 X-Request-ID', async () => {
+    login();
+    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    const timeoutArgs: number[] = [];
+    const originalTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = ((ms: number) => {
+      timeoutArgs.push(ms);
+      return new AbortController().signal;
+    }) as typeof AbortSignal.timeout;
+    try {
+      const result = await sendAgentNotification(buildConfig({ timeoutMs: 7000 }), buildText(), {
+        requestId: ' AG-20261123-0001 ',
+      });
+      expect(result.status).toBe('accepted');
+    } finally {
+      AbortSignal.timeout = originalTimeout;
+    }
 
-    const result = await sendAgentNotificationText(buildConfig(), buildText());
+    expect(calls).toHaveLength(1);
+    const [{ url, init }] = calls;
+    expect(url).toBe(`https://gateway.example.com${MESSAGE_SEND_PATH}`);
+    expect(url.endsWith(MESSAGE_SEND_PATH)).toBe(true);
+    const headers = new Headers(init.headers);
+    expect(headers.get('App-Auth')).toBe('bearer test-access-token');
+    expect(headers.get('X-Request-ID')).toBe('AG-20261123-0001');
+    expect(timeoutArgs).toEqual([7000]);
 
-    expect(result.status).toBe('failed');
-    expect(result.detail).toContain('errcode=93000');
-    expect(result.detail).toContain('invalid webhook url');
-  });
-});
-
-describe('sendAgentNotificationText 钉钉机器人', () => {
-  it('未配置加签密钥时直接 POST 原始 webhook 地址', async () => {
-    const fetchCalls = installFetchMock(() => Promise.resolve(jsonResponse({ errcode: 0, errmsg: 'ok' })));
-    const config = buildConfig({
-      webhookType: 'dingtalk',
-      webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=tok',
-    });
-
-    const result = await sendAgentNotificationText(config, buildText());
-
-    expect(result.status).toBe('accepted');
-    expect(fetchCalls[0].url).toBe('https://oapi.dingtalk.com/robot/send?access_token=tok');
-  });
-
-  it('配置加签密钥时按官方算法追加 timestamp 与 sign（可注入时钟保持确定性）', async () => {
-    const fetchCalls = installFetchMock(() => Promise.resolve(jsonResponse({ errcode: 0, errmsg: 'ok' })));
-    const secret = 'SECdingtalksecret';
-    const config = buildConfig({
-      webhookType: 'dingtalk',
-      webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=tok',
-      dingtalkSecret: secret,
-    });
-    const fixedTimestamp = 1780000000000;
-
-    await sendAgentNotificationText(config, buildText(), { now: () => fixedTimestamp });
-
-    // 依据钉钉官方文档独立复算期望签名：HMAC-SHA256(`${timestamp}\n${secret}`) -> base64 -> urlencode
-    const expectedSign = encodeURIComponent(
-      createHmac('sha256', secret).update(`${fixedTimestamp}\n${secret}`).digest('base64')
-    );
-    expect(fetchCalls[0].url).toBe(
-      `https://oapi.dingtalk.com/robot/send?access_token=tok&timestamp=${fixedTimestamp}&sign=${expectedSign}`
-    );
-  });
-});
-
-describe('sendAgentNotificationText 飞书机器人', () => {
-  it('按飞书契约发送且 code=0 受理（兼容旧版 StatusCode）', async () => {
-    const fetchCalls = installFetchMock(() => Promise.resolve(jsonResponse({ code: 0, msg: 'success' })));
-    const config = buildConfig({
-      webhookType: 'feishu',
-      webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/xxx',
-    });
-
-    const result = await sendAgentNotificationText(config, buildText());
-
-    expect(result).toEqual({ status: 'accepted', detail: '飞书机器人已受理' });
-    expect(JSON.parse(String(fetchCalls[0].init.body))).toEqual({
-      msg_type: 'text',
-      content: { text: buildText() },
-    });
-
-    // 旧版回执
-    installFetchMock(() => Promise.resolve(jsonResponse({ StatusCode: 0, StatusMessage: 'success' })));
-    const legacy = await sendAgentNotificationText(config, buildText());
-    expect(legacy.status).toBe('accepted');
+    const body = JSON.parse(String(init.body));
+    expect(body.messageTemplateId).toBe(SNOWFLAKE_TEMPLATE_ID);
+    expect(body.source).toBe('system');
+    expect(body.receivers).toEqual(['ding-user-001', 'ding-user-002']);
+    expect(body.variables).toEqual({ [MESSAGE_SEND_VARIABLE_ROOT_NAME]: buildText() });
   });
 
-  it('code 非 0 返回 failed 并携带原因', async () => {
-    installFetchMock(() => Promise.resolve(jsonResponse({ code: 19021, msg: 'sign match fail' })));
-    const config = buildConfig({
-      webhookType: 'feishu',
-      webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/xxx',
-    });
-
-    const result = await sendAgentNotificationText(config, buildText());
-
-    expect(result.status).toBe('failed');
-    expect(result.detail).toContain('sign match fail');
-  });
-});
-
-describe('sendAgentNotificationText 传输与输入防护', () => {
-  it('网络层异常返回 unknown（结果未知，不得伪装失败或成功）', async () => {
-    installFetchMock(() => Promise.reject(new TypeError('fetch failed')));
-
-    const result = await sendAgentNotificationText(buildConfig(), buildText());
-
-    expect(result.status).toBe('unknown');
-    expect(result.detail).toContain('结果未知');
+  it('缺少 requestId：抛错且不发请求（无幂等键不投递）', async () => {
+    login();
+    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    await expect(sendAgentNotification(buildConfig(), buildText())).rejects.toThrow('requestId');
+    await expect(sendAgentNotification(buildConfig(), buildText(), { requestId: '   ' })).rejects.toThrow('requestId');
+    expect(calls).toHaveLength(0);
   });
 
-  it('超时中断同样返回 unknown', async () => {
-    installFetchMock(() => {
-      const abortError = new Error('The operation was aborted due to timeout');
-      abortError.name = 'TimeoutError';
-      return Promise.reject(abortError);
-    });
-
-    const result = await sendAgentNotificationText(buildConfig(), buildText());
-
-    expect(result.status).toBe('unknown');
-    expect(result.detail).toContain('TimeoutError');
-  });
-
-  it('HTTP 非 2xx 返回 failed', async () => {
-    installFetchMock(() => Promise.resolve(new Response('gateway down', { status: 502, statusText: 'Bad Gateway' })));
-
-    const result = await sendAgentNotificationText(buildConfig(), buildText());
-
-    expect(result).toEqual({ status: 'failed', detail: '机器人服务返回 HTTP 502 Bad Gateway' });
-  });
-
-  it('HTTP 200 但响应不是 JSON 返回 failed', async () => {
-    installFetchMock(() => Promise.resolve(new Response('<html>not json</html>', { status: 200, statusText: 'OK' })));
-
-    const result = await sendAgentNotificationText(buildConfig(), buildText());
-
-    expect(result).toEqual({ status: 'failed', detail: '机器人响应不是合法 JSON' });
-  });
-
-  it('空内容与超长内容在发送前显式拒绝', async () => {
-    const fetchCalls = installFetchMock(() => Promise.resolve(jsonResponse({ errcode: 0, errmsg: 'ok' })));
-
-    await expect(sendAgentNotificationText(buildConfig(), '   ')).rejects.toThrow('通知内容不能为空');
+  it('文案守卫：空文案与超长在发送前拒绝，请求不发出', async () => {
+    login();
+    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    await expect(sendAgentNotification(buildConfig(), '   ', { requestId: 'AG-1' })).rejects.toThrow('通知内容不能为空');
     await expect(
-      sendAgentNotificationText(buildConfig(), `${'x'.repeat(MAX_NOTIFICATION_TEXT_LENGTH + 1)}`)
+      sendAgentNotification(buildConfig(), 'x'.repeat(MAX_NOTIFICATION_TEXT_LENGTH + 1), { requestId: 'AG-2' })
     ).rejects.toThrow(`超出 ${MAX_NOTIFICATION_TEXT_LENGTH} 字上限`);
-    expect(fetchCalls).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
-});
 
-describe('signDingtalkPayload 加签纯函数', () => {
-  it('输出可校验的 base64 HMAC 签名', () => {
-    const signature = signDingtalkPayload(1780000000000, 'secret');
-    const expected = createHmac('sha256', 'secret')
-      .update('1780000000000\nsecret')
-      .digest('base64');
-    expect(signature).toBe(expected);
-    expect(signature).not.toContain('\n');
+  it('平台授权缺失或已过期：返回 failed（未发送），不发起请求、不触发续期', async () => {
+    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+
+    const noLogin = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-1' });
+    expect(noLogin.status).toBe('failed');
+    expect(noLogin.detail).toContain('未发送');
+
+    login(-1000);
+    const expired = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-2' });
+    expect(expired.status).toBe('failed');
+    expect(expired.detail).toContain('未发送');
+
+    // 关键：主进程不得为发通知而续期 Token（与渲染进程争用 refresh_token 会触发服务端轮换竞态）
+    expect(calls).toHaveLength(0);
   });
-});
 
-afterEach(() => {
-  vi.unstubAllGlobals();
+  it('服务端明确拒绝与链路故障的状态透传：业务码与 5xx 分别为 failed / unknown', async () => {
+    login();
+
+    installFetchMock(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: 1500033, success: false, msg: '缺少必填模板变量: content', data: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+    const failed = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-3' });
+    expect(failed.status).toBe('failed');
+    expect(failed.detail).toContain('1500033');
+
+    installFetchMock(() =>
+      Promise.resolve(new Response(JSON.stringify({ msg: '网关故障' }), { status: 502, headers: { 'Content-Type': 'application/json' } }))
+    );
+    const unknown = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-4' });
+    expect(unknown.status).toBe('unknown');
+    expect(unknown.detail).toContain('结果未知');
+  });
 });

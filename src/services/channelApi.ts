@@ -1,5 +1,6 @@
 import { requestPlatformApi, PLATFORM_MODULES, TOOLKIT_MODULE } from './platformApi';
 import { isRecord } from '@/src/utils/typeGuards';
+import { judgeEnvelope, envelopeFailureMessage, unwrapEnvelopeData } from '../utils/platformEnvelope';
 import {
   CulturalTourismChannel,
   OTAChannelMappingRecord,
@@ -25,42 +26,18 @@ export function extractDataItems(body: unknown): Record<string, unknown>[] {
   }
 
   // 严格 Fail-Fast 校验业务信封，杜绝将业务错误静默降级为空数组
-  const envelope = body as Record<string, unknown>;
-  if (
-    envelope.success === false ||
-    (envelope.code !== undefined &&
-      envelope.code !== null &&
-      String(envelope.code) !== '0' &&
-      String(envelope.code) !== '0000' &&
-      String(envelope.code) !== '200')
-  ) {
-    const errorMsg =
-      (typeof envelope.msg === 'string' && envelope.msg) ||
-      (typeof envelope.message === 'string' && envelope.message) ||
-      (typeof envelope.error === 'string' && envelope.error) ||
-      `业务状态异常 (code: ${envelope.code})`;
-    throw new Error(`平台接口返回业务错误: ${errorMsg}`);
+  // （网关信封与部分服务的内层 data 信封两代结构都按同一口径判定）
+  const outerVerdict = judgeEnvelope(body);
+  if (outerVerdict.failed) {
+    throw new Error(`平台接口返回业务错误: ${envelopeFailureMessage(outerVerdict)}`);
   }
 
-  let data: unknown = body;
-  if ('data' in body && body.data !== undefined && body.data !== null) {
-    data = body.data;
-  }
+  const data = unwrapEnvelopeData(body);
 
   if (data && typeof data === 'object' && !Array.isArray(data)) {
-    const dataObj = data as Record<string, unknown>;
-    if (
-      dataObj.success === false ||
-      (dataObj.code !== undefined &&
-        dataObj.code !== null &&
-        String(dataObj.code) !== '0' &&
-        String(dataObj.code) !== '200')
-    ) {
-      const errorMsg =
-        (typeof dataObj.msg === 'string' && dataObj.msg) ||
-        (typeof dataObj.message === 'string' && dataObj.message) ||
-        `业务状态异常 (code: ${dataObj.code})`;
-      throw new Error(`平台接口返回业务错误: ${errorMsg}`);
+    const innerVerdict = judgeEnvelope(data);
+    if (innerVerdict.failed) {
+      throw new Error(`平台接口返回业务错误: ${envelopeFailureMessage(innerVerdict)}`);
     }
   }
 
@@ -295,18 +272,9 @@ export async function saveChannelMappingsBatch(
   });
 
   // 严格 Fail-Fast 校验：遇到业务失败立即阻断抛错，绝不返回伪造成功
-  if (
-    response?.success === false ||
-    (response?.code !== undefined &&
-      response?.code !== null &&
-      String(response.code) !== '0' &&
-      String(response.code) !== '200')
-  ) {
-    const errorMsg =
-      response?.msg ||
-      response?.message ||
-      `业务状态异常 (code: ${response?.code})`;
-    throw new Error(`保存渠道映射失败: ${errorMsg}`);
+  const saveVerdict = judgeEnvelope(response);
+  if (saveVerdict.failed) {
+    throw new Error(`保存渠道映射失败: ${envelopeFailureMessage(saveVerdict)}`);
   }
 
   // 从服务端响应数据中提取保存生成的新映射实体（包含 mappingId 或 id）
@@ -392,19 +360,9 @@ export async function deleteChannelMapping(mappingId: string): Promise<void> {
 
   // 严格 Fail-Fast 校验：遇到业务失败立即阻断抛错，绝不返回伪造成功
   // （删除成功时后端可能返回空响应体，response 为 undefined 视为成功）
-  if (
-    response &&
-    (response.success === false ||
-      (response.code !== undefined &&
-        response.code !== null &&
-        String(response.code) !== '0' &&
-        String(response.code) !== '200'))
-  ) {
-    const errorMsg =
-      response.msg ||
-      response.message ||
-      `业务状态异常 (code: ${response.code})`;
-    throw new Error(`删除渠道映射失败: ${errorMsg}`);
+  const deleteVerdict = judgeEnvelope(response);
+  if (deleteVerdict.failed) {
+    throw new Error(`删除渠道映射失败: ${envelopeFailureMessage(deleteVerdict)}`);
   }
 }
 
@@ -453,18 +411,9 @@ export async function saveChannelRemarkTemplate(
   });
 
   // 严格 Fail-Fast 校验：遇到业务失败立即阻断抛错，绝不返回伪造成功
-  if (
-    response?.success === false ||
-    (response?.code !== undefined &&
-      response?.code !== null &&
-      String(response.code) !== '0' &&
-      String(response.code) !== '200')
-  ) {
-    const errorMsg =
-      response?.msg ||
-      response?.message ||
-      `业务状态异常 (code: ${response?.code})`;
-    throw new Error(`保存渠道备注模板失败: ${errorMsg}`);
+  const saveTemplateVerdict = judgeEnvelope(response);
+  if (saveTemplateVerdict.failed) {
+    throw new Error(`保存渠道备注模板失败: ${envelopeFailureMessage(saveTemplateVerdict)}`);
   }
 
   const message =
@@ -526,34 +475,21 @@ export async function fetchChannelRemarkTemplate(
     if (typeof response === 'string') {
       template = response;
     } else if (response && typeof response === 'object') {
-      const respObj = response as Record<string, unknown>;
-
       // 业务信封失败 Fail-Fast 阻断，避免业务异常被静默误判为未配置模板
-      const hasBusinessError =
-        respObj.success === false ||
-        (respObj.code !== undefined &&
-          respObj.code !== null &&
-          String(respObj.code) !== '0' &&
-          String(respObj.code) !== '200');
+      const fetchVerdict = judgeEnvelope(response);
 
-      if (hasBusinessError && String(respObj.code) === '404') {
+      if (fetchVerdict.failed && fetchVerdict.code === '404') {
         return {
           otaChannelCode,
           remarkTemplate: null,
         };
       }
 
-      if (hasBusinessError) {
-        const errorMsg =
-          typeof respObj.msg === 'string'
-            ? respObj.msg
-            : typeof respObj.message === 'string'
-            ? respObj.message
-            : `业务状态异常 (code: ${String(respObj.code)})`;
-        throw new Error(`获取渠道备注模板失败: ${errorMsg}`);
+      if (fetchVerdict.failed) {
+        throw new Error(`获取渠道备注模板失败: ${envelopeFailureMessage(fetchVerdict)}`);
       }
 
-      const data = respObj.data !== undefined ? respObj.data : respObj;
+      const data = unwrapEnvelopeData(response);
 
       if (typeof data === 'string') {
         template = data;

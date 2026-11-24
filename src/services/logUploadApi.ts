@@ -1,5 +1,6 @@
 import { requestPlatformApi } from './platformApi';
 import { logger } from './logger';
+import { judgeEnvelope, unwrapEnvelopeData } from '../utils/platformEnvelope';
 import { LOG_UPLOAD_MODULE } from '../utils/logUploadPath';
 
 /**
@@ -36,13 +37,14 @@ function unwrapPlatformEnvelope(response: unknown, action: string): unknown {
   if (!envelope) {
     throw new Error(`日志上传${action}响应格式异常：非对象结构`);
   }
-  if (envelope.success === false) {
-    throw new Error(`日志上传${action}失败：${text(envelope.msg) || '未知业务错误'}`);
+  const verdict = judgeEnvelope(envelope);
+  if (verdict.failed) {
+    // success 显式 false 时按服务端裁决呈现，code 异常时才带 code 前缀
+    const detail =
+      verdict.reason === 'code' ? `code=${verdict.code} ${verdict.message}`.trim() : verdict.message || '未知业务错误';
+    throw new Error(`日志上传${action}失败：${detail}`);
   }
-  if (typeof envelope.code === 'number' && envelope.code !== 200 && envelope.code !== 0) {
-    throw new Error(`日志上传${action}失败：code=${envelope.code} ${text(envelope.msg)}`);
-  }
-  return envelope.data;
+  return unwrapEnvelopeData(envelope);
 }
 
 /** 从 data 中解析预签名描述符；url 缺失即抛错 */

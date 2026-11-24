@@ -18,3 +18,25 @@ export function readTrimmedEnv(env: EnvSource, keyName: ProcessEnvKeyName): stri
 export function isEnabledEnvValue(raw: string): boolean {
   return ENABLED_VALUES.has(raw.toLowerCase());
 }
+
+/**
+ * 读取正整数配置项；未配置时返回 fallback。
+ * 只接受纯十进制写法：Number() 会把 '0x10'、'1e3' 当合法数字放行，
+ * 对超时/并发这类数值一旦误配会让功能静默异常，故显式拒绝。
+ */
+export function readPositiveIntEnv(
+  env: EnvSource,
+  keyName: ProcessEnvKeyName,
+  fallback: number
+): number {
+  const raw = readTrimmedEnv(env, keyName);
+  if (!raw) return fallback;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(`环境变量 ${PROCESS_ENV_KEYS[keyName]} 必须为正整数，当前值非法: ${raw}`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`环境变量 ${PROCESS_ENV_KEYS[keyName]} 超出安全整数范围，当前值非法: ${raw}`);
+  }
+  return parsed;
+}

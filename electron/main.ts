@@ -139,7 +139,10 @@ function hasUsablePlatformAccessToken(): boolean {
 /**
  * 后台拉取/刷新租户 AI 配置。
  * 只记录 keyId、enabled 与安全错误摘要，绝不记录 apiKey、AES 密钥或密文。
+ * 同一失败摘要只告警一次（成功后重新武装），避免 30 秒级的 Token 同步反复刷屏；
+ * lastError 仍实时更新，Agent 使用路径照常显式报错，不隐式吞错。
  */
+let lastLoggedAiConfigError: string | null = null;
 function refreshRemoteAgentAiConfig(
   reason: string,
   options: { force?: boolean } = {}
@@ -159,9 +162,13 @@ function refreshRemoteAgentAiConfig(
           `租户 AI 配置已加载（${reason}）: keyId=${config.keyId}, ${describeAgentAiConfigForLog(config.payload)}`
         );
       }
+      lastLoggedAiConfigError = null;
     })
     .catch((error: unknown) => {
-      logger.warn(`租户 AI 配置加载失败（${reason}）: ${describeErrorMessage(error)}`);
+      const summary = describeErrorMessage(error);
+      if (summary === lastLoggedAiConfigError) return;
+      lastLoggedAiConfigError = summary;
+      logger.warn(`租户 AI 配置加载失败（${reason}）: ${summary}`);
     });
 }
 

@@ -166,11 +166,13 @@ function throwResponseError(response: JsonResponse, action: string): never {
     findKnownErrorCode(response.payload) ?? statusFallbackCode(response.status);
   const serverMessage = extractServerMessage(response.payload);
   const suffix = serverMessage ? `：${serverMessage}` : '';
-  throw new AgentAiConfigError(
-    code,
-    `${action}失败（HTTP ${response.status}）${suffix}`,
-    response.status
-  );
+  // 网关对令牌校验不通过统一返回 401「请求未授权」，其中包含续期窗口内的瞬时拒绝；
+  // 按等待自动续期的暂态呈报（httpStatus 仍保留 401 供诊断），不作为重新登录级鉴权事故
+  const message =
+    response.status === 401
+      ? `${action}失败：平台令牌暂未被网关接受，等待自动续期同步后重试`
+      : `${action}失败（HTTP ${response.status}）${suffix}`;
+  throw new AgentAiConfigError(code, message, response.status);
 }
 
 async function requestJson(

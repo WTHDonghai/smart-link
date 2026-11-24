@@ -139,6 +139,27 @@ describe('fetchAgentAiConfig 加密链路', () => {
     expect(calls.every((call) => call.appAuth === 'bearer test-token')).toBe(true);
   });
 
+  it('网关返回 401 时按等待续期的暂态呈报，不再以「HTTP 401 请求未授权」示警', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse(401, { code: 401, success: false, msg: '请求未授权' })) as typeof fetch;
+
+    const error = await fetchAgentAiConfig({ ...BASE_DEPS, fetchImpl }).then(
+      () => {
+        throw new Error('不应成功');
+      },
+      (e: unknown) => e as AgentAiConfigError
+    );
+
+    expect(error).toBeInstanceOf(AgentAiConfigError);
+    expect(error.code).toBe('AUTH_REQUIRED');
+    expect(error.httpStatus).toBe(401);
+    expect(error.message).toBe(
+      '获取 AI 配置公钥失败：平台令牌暂未被网关接受，等待自动续期同步后重试'
+    );
+    expect(error.message).not.toContain('HTTP 401');
+    expect(error.message).not.toContain('请求未授权');
+  });
+
   it('服务端轮换 keyId 返回 AI_CONFIG_DECRYPT_FAILED 时，重取一次公钥后成功', async () => {
     let keyPair = createServerKeyPair();
     let configAttempts = 0;

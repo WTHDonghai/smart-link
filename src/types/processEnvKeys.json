@@ -11,8 +11,8 @@
   "agentModelTimeoutMs": "SMARTLINK_AGENT_MODEL_TIMEOUT_MS",
   "agentModelMaxConcurrency": "SMARTLINK_AGENT_MODEL_MAX_CONCURRENCY",
   "agentNotifyEnabled": "SMARTLINK_AGENT_NOTIFY_ENABLED",
-  "agentNotifyWebhookType": "SMARTLINK_AGENT_NOTIFY_WEBHOOK_TYPE",
-  "agentNotifyWebhookUrl": "SMARTLINK_AGENT_NOTIFY_WEBHOOK_URL",
-  "agentNotifyDingtalkSecret": "SMARTLINK_AGENT_NOTIFY_DINGTALK_SECRET",
-  "agentNotifyTimeoutMs": "SMARTLINK_AGENT_NOTIFY_TIMEOUT_MS"
+  "agentNotifyTimeoutMs": "SMARTLINK_AGENT_NOTIFY_TIMEOUT_MS",
+  "agentNotifyTemplateId": "SMARTLINK_AGENT_NOTIFY_TEMPLATE_ID",
+  "agentNotifyTemplateSource": "SMARTLINK_AGENT_NOTIFY_TEMPLATE_SOURCE",
+  "agentNotifyReceivers": "SMARTLINK_AGENT_NOTIFY_RECEIVERS"
 }

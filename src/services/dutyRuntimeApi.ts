@@ -1,5 +1,6 @@
 import { requestPlatformApi, isTransientPlatformError, TOOLKIT_MODULE } from './platformApi';
 import { logger } from './logger';
+import { judgeEnvelope, envelopeFailureMessage, unwrapEnvelopeData } from '../utils/platformEnvelope';
 import { SYSTEM_TIMING } from '../config/timing';
 import type {
   ActualStateReportPayload,
@@ -22,41 +23,23 @@ export const DUTY_ENDPOINTS = {
 } as const;
 
 /**
- * 校验并解包中台 Toolbox 信封结构
+ * 校验并解包中台 Toolbox 信封结构（失败时落一条错误日志再抛出）
  */
 export function unwrapDutyEnvelope<T>(res: unknown): T {
   if (!res || typeof res !== 'object') {
     return res as T;
   }
-  const envelope = res as Record<string, unknown>;
-  const hasSuccessFalse = envelope.success === false;
-  const hasBadCode =
-    envelope.code !== undefined &&
-    envelope.code !== null &&
-    envelope.code !== 0 &&
-    envelope.code !== '0' &&
-    envelope.code !== '0000' &&
-    envelope.code !== '200' &&
-    envelope.code !== 200;
-
-  if (hasSuccessFalse || hasBadCode) {
-    const errorMsg =
-      (typeof envelope.msg === 'string' && envelope.msg) ||
-      (typeof envelope.message === 'string' && envelope.message) ||
-      (typeof envelope.error === 'string' && envelope.error) ||
-      `业务状态异常 (code: ${envelope.code})`;
+  const verdict = judgeEnvelope(res);
+  if (verdict.failed) {
+    const errorMsg = envelopeFailureMessage(verdict);
     logger.error(`[平台接口] 业务信封异常: ${errorMsg}`, {
       module: 'API',
-      details: JSON.stringify(envelope),
-      meta: { envelope },
+      details: JSON.stringify(res),
+      meta: { envelope: res },
     });
     throw new Error(`平台接口返回业务错误: ${errorMsg}`);
   }
-
-  if ('data' in envelope && envelope.data !== undefined && envelope.data !== null) {
-    return envelope.data as T;
-  }
-  return envelope as T;
+  return unwrapEnvelopeData<T>(res);
 }
 
 /**

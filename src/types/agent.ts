@@ -363,6 +363,9 @@ export interface DiagnosisRunResult {
   failureReason?: string;
 }
 
+/** 值守通知的消息模板来源（apollo-push 手工发送；主键在两个来源下各自独立，不能猜） */
+export type MessageTemplateSource = 'system' | 'customer';
+
 export const EXCEPTION_CATEGORIES: readonly ExceptionCategory[] = [
   'login_required',
   'risk_verification',

@@ -1,6 +1,7 @@
 import { requestPlatformApi, TOOLKIT_MODULE } from './platformApi';
 import { extractDataItems } from './channelApi';
 import { isRecord } from '@/src/utils/typeGuards';
+import { judgeEnvelope, envelopeFailureMessage, unwrapEnvelopeData } from '../utils/platformEnvelope';
 import type {
   ProductMapping,
   SaveProductMappingPayloadItem,
@@ -179,27 +180,12 @@ export function extractProductOptionItems(body: unknown): Record<string, unknown
     return [];
   }
 
-  const envelope = body as Record<string, unknown>;
-  if (
-    envelope.success === false ||
-    (envelope.code !== undefined &&
-      envelope.code !== null &&
-      String(envelope.code) !== '0' &&
-      String(envelope.code) !== '0000' &&
-      String(envelope.code) !== '200')
-  ) {
-    const errorMsg =
-      (typeof envelope.msg === 'string' && envelope.msg) ||
-      (typeof envelope.message === 'string' && envelope.message) ||
-      (typeof envelope.error === 'string' && envelope.error) ||
-      `业务状态异常 (code: ${envelope.code})`;
-    throw new Error(`平台接口返回业务错误: ${errorMsg}`);
+  const verdict = judgeEnvelope(body);
+  if (verdict.failed) {
+    throw new Error(`平台接口返回业务错误: ${envelopeFailureMessage(verdict)}`);
   }
 
-  let data: unknown = body;
-  if ('data' in envelope && envelope.data !== undefined && envelope.data !== null) {
-    data = envelope.data;
-  }
+  const data = unwrapEnvelopeData(body);
 
   if (Array.isArray(data)) {
     return data.filter(isRecord);

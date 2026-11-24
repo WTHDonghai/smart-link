@@ -1,18 +1,19 @@
 /**
  * Agent 值守消息推送客户端（仅主进程消费，P3 异常诊断工作流调用）。
  *
- * 依据 docs/architecture/llm-agent-integration-design.md 第 8 节与最省事接入决策（2026-11-02）：
- * - 渠道为企业微信 / 钉钉 / 飞书群机器人 webhook，凭据经环境变量由运维手工配置；
- * - 群机器人只返回「服务端受理」结果：无幂等键、无送达回执，本客户端如实区分
- *   accepted（机器人服务受理成功）/ failed（明确的拒绝）/ unknown（传输未获响应，结果未知）；
+ * 唯一通知通道为 apollo-push（2026-11-23 决策，webhook 群机器人通道已移除）：
+ * - 经文旅平台网关调 POST /message-sends，钉钉渠道 + 单变量文本模板（${content}）；
+ * - 登录态复用桌面端会话，主进程不续期（约束详见 messageSendApi 头注释）；
+ * - 服务端只承诺受理（任务投递到消息队列），无送达回执，状态收敛为
+ *   accepted（受理）/ failed（明确拒绝）/ unknown（结果未知）；
  * - 通知文案使用确定性模板构造（不经过模型），字段缺失时立即报错，不做静默截断或兜底拼接。
  */
 
-import { createHmac } from 'node:crypto';
 import type { AgentNotificationConfig } from '../config/agentNotificationConfig';
-import { isRecord } from '@/src/utils/typeGuards';
+import { sendMessage, MESSAGE_SEND_VARIABLE_ROOT_NAME, type MessageSendClientDeps } from './messageSendApi';
+import { getPlatformBaseUrl, loadTokensFromStorage } from './platformAuth';
 
-/** 三家群机器人的文本消息长度上限均为 2048 字节；预留安全余量并禁止悄悄截断 */
+/** 钉钉渠道文本消息上限 2048 字节；预留安全余量并禁止悄悄截断 */
 export const MAX_NOTIFICATION_TEXT_LENGTH = 2000;
 
 export type NotificationSendStatus = 'accepted' | 'failed' | 'unknown';
@@ -80,120 +81,68 @@ export function buildIncidentNotificationText(input: IncidentNotificationInput):
   return text;
 }
 
-/** 钉钉加签：HMAC-SHA256(`${timestamp}\n${secret}`) 后 base64，由调用方统一 urlencode */
-export function signDingtalkPayload(timestamp: number, secret: string): string {
-  return createHmac('sha256', secret).update(`${timestamp}\n${secret}`).digest('base64');
-}
-
-interface WebhookTarget {
-  url: string;
-  body: string;
-}
-
-function buildWebhookTarget(
-  config: AgentNotificationConfig,
-  text: string,
-  now: () => number
-): WebhookTarget {
-  switch (config.webhookType) {
-    case 'wecom':
-      return {
-        url: config.webhookUrl,
-        body: JSON.stringify({ msgtype: 'text', text: { content: text } }),
-      };
-    case 'dingtalk': {
-      let url = config.webhookUrl;
-      if (config.dingtalkSecret) {
-        const timestamp = now();
-        const sign = encodeURIComponent(signDingtalkPayload(timestamp, config.dingtalkSecret));
-        url += `&timestamp=${timestamp}&sign=${sign}`;
-      }
-      return {
-        url,
-        body: JSON.stringify({ msgtype: 'text', text: { content: text } }),
-      };
-    }
-    case 'feishu':
-      return {
-        url: config.webhookUrl,
-        body: JSON.stringify({ msg_type: 'text', content: { text } }),
-      };
-  }
-}
-
-/** 解析机器人受理回执：企业微信/钉钉用 errcode，飞书用 code（兼容旧版 StatusCode） */
-function interpretWebhookResponse(webhookType: AgentNotificationConfig['webhookType'], payload: unknown): NotificationSendResult {
-  if (!isRecord(payload)) {
-    return { status: 'failed', detail: '机器人响应不是合法 JSON 对象' };
-  }
-
-  if (webhookType === 'feishu') {
-    if (payload.code === 0 || payload.StatusCode === 0) {
-      return { status: 'accepted', detail: '飞书机器人已受理' };
-    }
-    return {
-      status: 'failed',
-      detail: `飞书机器人拒绝: ${String(payload.msg ?? payload.StatusMessage ?? '未知原因')}`,
-    };
-  }
-
-  const providerLabel = webhookType === 'wecom' ? '企业微信' : '钉钉';
-  if (payload.errcode === 0) {
-    return { status: 'accepted', detail: `${providerLabel}机器人已受理` };
-  }
-  return {
-    status: 'failed',
-    detail: `${providerLabel}机器人拒绝: errcode=${String(payload.errcode)} ${String(payload.errmsg ?? '')}`.trim(),
-  };
-}
-
 export interface SendNotificationOptions {
-  /** 可注入时钟，供钉钉加签确定性测试 */
-  now?: () => number;
+  /** 幂等键（X-Request-ID）：服务端按请求体去重 10 秒，本键让每次发送都是独立请求 */
+  requestId?: string;
 }
 
-/**
- * 发送一条值守通知文本到群机器人。
- * 传输层失败与超时一律返回 unknown（请求可能已到达服务器，结果未知），由调用方决定是否重发；
- * 仅在机器人服务明确拒绝时返回 failed。
- */
-export async function sendAgentNotificationText(
-  config: AgentNotificationConfig,
-  text: string,
-  options?: SendNotificationOptions
-): Promise<NotificationSendResult> {
+/** 文案守卫：空文案与超长一律拒绝，禁止悄悄截断（请求不发出） */
+function assertNotifiableText(text: string): void {
   if (!text.trim()) {
     throw new Error('通知内容不能为空');
   }
   if (text.length > MAX_NOTIFICATION_TEXT_LENGTH) {
-    throw new Error(`通知内容超出 ${MAX_NOTIFICATION_TEXT_LENGTH} 字上限（当前 ${text.length} 字），禁止悄悄截断`);
+    throw new Error(
+      `通知内容超出 ${MAX_NOTIFICATION_TEXT_LENGTH} 字上限（当前 ${text.length} 字），禁止悄悄截断`
+    );
   }
+}
 
-  const target = buildWebhookTarget(config, text, options?.now ?? Date.now);
-
-  let response: Response;
-  try {
-    response = await fetch(target.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: target.body,
-      signal: AbortSignal.timeout(config.timeoutMs),
-    });
-  } catch (error) {
-    const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    return { status: 'unknown', detail: `通知请求未获响应（可能超时或网络中断），结果未知: ${reason}` };
+/**
+ * 解析 apollo-push 通道所需的登录态。Access Token 仅 60 秒有效、由渲染进程续期后同步到主进程；
+ * 主进程不主动续期（避免与渲染进程争用同一 refresh_token 触发服务端轮换竞态），
+ * 因此同步间隙内 Token 可能已过期——此时如实返回"未发送"，而非发一个注定 401 的请求。
+ */
+function resolveApolloPushDeps(config: AgentNotificationConfig): { ok: true; deps: MessageSendClientDeps } | { ok: false; reason: string } {
+  const tokens = loadTokensFromStorage();
+  if (!tokens?.accessToken || tokens.expiresAt <= Date.now()) {
+    return { ok: false, reason: '平台授权缺失或已过期（等待自动续期同步），本次通知未发送' };
   }
+  return {
+    ok: true,
+    deps: { baseUrl: getPlatformBaseUrl(), accessToken: tokens.accessToken, timeoutMs: config.timeoutMs },
+  };
+}
 
-  if (!response.ok) {
-    return { status: 'failed', detail: `机器人服务返回 HTTP ${response.status} ${response.statusText}`.trim() };
+/**
+ * 发送一条值守通知文本（唯一通道 apollo-push）。
+ * 返回契约：accepted（服务受理）/ failed（明确拒绝，含登录态缺失即"未发送"）/ unknown（结果未知）；
+ * 空文案、超长、缺 requestId 时抛错，请求不发出。
+ */
+export async function sendAgentNotification(
+  config: AgentNotificationConfig,
+  text: string,
+  options?: SendNotificationOptions
+): Promise<NotificationSendResult> {
+  assertNotifiableText(text);
+
+  const requestId = options?.requestId?.trim();
+  if (!requestId) {
+    throw new Error('通知发送需要 requestId（X-Request-ID）作为幂等键');
   }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    return { status: 'failed', detail: '机器人响应不是合法 JSON' };
+  const resolved = resolveApolloPushDeps(config);
+  if (!resolved.ok) {
+    // 请求未发出：归 failed 而非 unknown，避免把"未登录"误报成"网络结果未知"并错误登记去重窗口
+    return { status: 'failed', detail: resolved.reason };
   }
-
-  return interpretWebhookResponse(config.webhookType, payload);
+  return sendMessage(
+    {
+      messageTemplateId: config.messageTemplateId,
+      source: config.messageTemplateSource,
+      receivers: config.receivers,
+      variables: { [MESSAGE_SEND_VARIABLE_ROOT_NAME]: text },
+    },
+    requestId,
+    resolved.deps
+  );
 }

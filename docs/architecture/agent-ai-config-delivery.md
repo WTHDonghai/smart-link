@@ -142,7 +142,7 @@ Accept: */*
 | --- | --- |
 | `AI_CONFIG_DECRYPT_FAILED` | 按文档重取一次公钥后重试；仍失败则向上抛出 |
 | `AI_CONFIG_NOT_FOUND` | 视为租户未配置；产品映射启动失败并返回可读原因；诊断退回确定性模板告警 |
-| `AI_CONFIG_TENANT_REQUIRED` / 401 | Token 无效或缺少租户；等待重新登录后由 Token 变更触发刷新 |
+| `AI_CONFIG_TENANT_REQUIRED` / 401 | 网关对令牌校验不通过（含续期窗口内的瞬时拒绝）；按暂态呈报，等待自动续期同步后的下一次 Token 同步自动重试 |
 | `AI_CONFIG_UNAVAILABLE` / 503 | 服务端配置未就绪；保留旧快照用于诊断，产品映射启动失败 |
 | `TIMEOUT` / `NETWORK` | 与上同类；不自动重试，避免放大故障 |
 | `PROTOCOL` | 响应结构、算法或 GCM 校验不匹配；记录安全摘要并降级 |

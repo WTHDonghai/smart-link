@@ -656,11 +656,19 @@ stateDiagram-v2
 
 ### 8.2 服务契约与状态
 
-> **接入路径已决策（2026-11-02，最省事方案）：首期采用群机器人 webhook（企业微信/钉钉/飞书）+ 环境变量手工配置，凭据仅主进程读取（`src/config/agentNotificationConfig.ts` + `src/services/notificationApi.ts`）。此路径下机器人仅返回受理结果：无幂等键、无送达回执，状态收敛为 accepted / failed / unknown，按 incident 维度去重由调用方负责；后续升级后端通知接口时替换客户端实现。**
+> **接入路径已收敛（2026-11-23，唯一通道 apollo-push；首期 webhook 群机器人通道已移除）：**
+>
+> 经平台网关调 apollo-push 手工发送接口（`POST /notification/message-sends`，见《手工发送通知接口调用说明》），客户端为 `src/services/messageSendApi.ts`，分发逻辑在 `src/services/notificationApi.ts` 的 `sendAgentNotification`。钉钉渠道 + 单变量文本模板（模板 `msgContent` 配 `${content}`，通知全文经该变量传入）；模板 ID、来源（system/customer）为必填环境变量，接收人（钉钉 userId）可选——不配置时发送缺省 receivers，服务端回落模板配置的接收人（2026-11-24 服务端改版；无地址/密钥类配置——登录态复用桌面端会话）。服务端只承诺受理（任务投递到消息队列），无同步送达回执。
+>    - 模板 ID 为雪花 ID（超出 JS 安全整数范围），配置与请求体全链路按十进制数字字符串透传，禁止经 `Number` 转换（会静默失真为另一个 ID）。
+>    - 状态归类：`data === true` → accepted；R 信封业务失败或 HTTP 4xx → failed（服务端明确拒绝，未产生发送）；超时/断连/HTTP 5xx → unknown（请求可能未到达推送服务，结果未知）。成功码接受网关通用集合 `200 / 0 / 0000`，且要求 `success === true`。
+>    - 主进程约束（与 `agentAiConfigApi` 同一范式，**不走 `requestPlatformApi`**）：Access Token 仅约 60 秒有效、由渲染进程单飞续期后同步到主进程，主进程不得主动续期——两个进程用同一 refresh_token 并发续期会触发服务端轮换竞态导致登出。同步间隙内 Token 过期时通知如实归 failed（未发送），不发起注定 401 的请求、不重试。请求体（接收人与通知全文）直接经 fetch 发出，不进入会持久化并随日志上传的 `apiParams` 通道。
+>    - `X-Request-ID` 取 incidentId。每次诊断的 incidentId 唯一，工作流没有"同一 incident 重试"路径，重复告警由去重窗口抑制；该头的实际作用是让每次发送在服务端眼中是独立请求，不撞 10 秒重复提交保护。
+>    - 通知客户端抛错（配置/契约非法）由工作流消化为 `notify_failed` 并落追踪，不逃逸、不登记去重窗口。
+>    - **遗留 webhook 配置**（`SMARTLINK_AGENT_NOTIFY_WEBHOOK_TYPE / _WEBHOOK_URL / _DINGTALK_SECRET`）不再被读取：仍在环境变量中配置时启动显式报错并给出迁移指引，绝不静默忽略（值守告警不可无声失效）。
+>
+> 测试验收：见 `docs/testing/apollo-push-notification-acceptance.md`（CLI 单发验收 + 桌面端端到端验收 + 记录模板）。
 
-首期推荐接入企业现有消息服务；没有现成服务时新增通知接口，由服务端持有企业微信/钉钉等凭据。
-
-通知契约至少需要：`incidentId`、业务范围、模板/摘要、幂等键、返回 `notificationId` 与受理状态。具体 URL 和供应商尚待确认，不把假想接口写成已有接口。
+通知契约中 `incidentId`（经 `X-Request-ID` 头）、模板/摘要（单变量 `${content}`）、受理状态均已落地。幂等仍为**调用方侧去重窗口**而非服务端幂等：`notificationId`、送达回执与服务端幂等键 apollo-push 暂不提供，状态仍收敛为受理语义。
 
 状态分别记录 `requested / accepted / delivered / failed / unknown`。HTTP 成功可能只代表服务端受理；没有送达回执就不能显示“已送达”。
 
@@ -883,7 +891,9 @@ src/services/agentBridge.ts
 src/services/agentModelApi.ts
   企业模型代理客户端；按实际接入协议实现
 src/services/notificationApi.ts
-  消息服务客户端；待确认真实服务契约
+  值守通知客户端：sendAgentNotification 分发到 apollo-push 唯一通道（文案构造、登录态解析、三态收敛）
+src/services/messageSendApi.ts
+  apollo-push 手工发送客户端（/message-sends 发送、错误码映射、X-Request-ID；依赖注入 access token，不续期、请求体不入日志）
 
 src/utils/agent/
   productMatchValidation.ts

@@ -54,10 +54,10 @@ function buildCapture(overrides?: Partial<IncidentCaptureInput>): IncidentCaptur
 function buildNotificationConfig(enabled = true): AgentNotificationConfig {
   return {
     enabled,
-    webhookType: 'wecom',
-    webhookUrl: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x',
-    dingtalkSecret: '',
     timeoutMs: 5000,
+    messageTemplateId: '',
+    messageTemplateSource: 'system',
+    receivers: [],
   };
 }
 
@@ -140,8 +140,9 @@ describe('validateDiagnosisModelResponse 契约校验', () => {
 describe('runExceptionDiagnosis 主链路', () => {
   it('模型诊断成功且通知受理：notified，追踪事件齐备', async () => {
     const modelCall = vi.fn(async () => buildModelResult(VALID_DIAGNOSIS));
-    const notifySend = vi.fn(
-      async (_config: AgentNotificationConfig, _text: string): Promise<NotificationSendResult> => ({
+    // 用生产类型标注 mock：保证 mock 签名与 notifySend 契约同步，新增参数不会被测试"看不见"
+    const notifySend = vi.fn<NonNullable<ExceptionDiagnosisOptions['notifySend']>>(
+      async (): Promise<NotificationSendResult> => ({
         status: 'accepted',
         detail: '企业微信机器人已受理',
       })
@@ -161,6 +162,10 @@ describe('runExceptionDiagnosis 主链路', () => {
     expect(notifyText).toContain('请人工关闭公告后重试该订单');
     expect(notifyText).toContain(result.incidentId);
     expect(notifyText).not.toContain('13812345678');
+
+    // apollo-push 通道的幂等键（X-Request-ID）必须随 incidentId 传入：丢掉第三个参数会让
+    // 服务端 10 秒重复提交保护成为唯一去重手段
+    expect(notifySend.mock.calls[0][2]).toEqual({ requestId: result.incidentId });
 
     const eventNames = trackSpy.mock.calls.map((call) => call[0]);
     expect(eventNames).toEqual([
@@ -262,6 +267,28 @@ describe('runExceptionDiagnosis 主链路', () => {
     expect(first.outcome).toBe('notify_failed');
     // unknown 也登记窗口：短时间内同异常不再轰炸
     expect(second.outcome).toBe('suppressed_duplicate');
+  });
+
+  it('通知客户端自身抛错：不逃逸出工作流，落追踪并终态 notify_failed，且不登记去重窗口', async () => {
+    const modelCall = vi.fn(async () => buildModelResult(VALID_DIAGNOSIS));
+    const notifySend = vi.fn(async (): Promise<NotificationSendResult> => {
+      throw new Error('apollo-push 通道需要 requestId（X-Request-ID）作为幂等键');
+    });
+    const deduplicator = new NotificationDeduplicator();
+    const options = buildOptions({ modelCall, notifySend, deduplicator });
+
+    // 抛错必须被工作流消化：runExceptionDiagnosis 不得 reject（否则 main 进程只能记一条"意外终止"而无审计）
+    const result = await runExceptionDiagnosis(buildCapture(), options);
+    expect(result.outcome).toBe('notify_failed');
+    expect(result.notifyDetail).toContain('requestId');
+    expect(result.failureReason).toContain('requestId');
+    expect(result.conclusion?.category).toBe(VALID_DIAGNOSIS.category);
+
+    // 未发起有效投递：不登记去重窗口，下一次同异常仍应尝试通知
+    expect(deduplicator.shouldNotify(
+      { channelCode: buildCapture().channelCode, orderNo: buildCapture().orderNo ?? '', errorCode: buildCapture().errorCode },
+      Date.now()
+    ).notify).toBe(true);
   });
 
   it('配置/契约类失败不触发诊断（零模型调用零追踪）', async () => {
