@@ -1,4 +1,5 @@
 import type { DutyClaimedTask, SystemLogEntry } from '../../types';
+import { DutyExecutionError } from './dutyContracts';
 import type {
   ChannelDutyRunner,
   DutyTaskExecutionResult,
@@ -18,6 +19,27 @@ import {
 } from '../../utils/template/orderPayloadTransformer';
 import { logger } from '../../services/logger';
 import { remarkTemplateManager } from './remarkTemplateManager';
+import { buildApiFailureContext } from './apiFailureContext';
+import { resolveDutyTenantId } from './platformTokenStore';
+import type { ApiFailureContext } from '@/src/types/agent';
+import { DOUYIN_BOOK_ORDER_DETAIL_PATH } from './channels/douyin/douyinOrderParsers';
+
+/**
+ * 各渠道订单详情接口的路径（与采集器的响应匹配规则保持一致）。
+ * 报文解析失败时 inspect 阶段已成功返回、没有错误对象可取，按此给出「失败接口」。
+ */
+const DETAIL_API_PATH: Readonly<Record<string, string>> = {
+  DOUYIN: DOUYIN_BOOK_ORDER_DETAIL_PATH,
+  MEITUAN: '/api/v1/ebooking/orders/{订单号}',
+};
+
+/**
+ * 从执行器抛出的错误上取接口失败上下文。
+ * 仅 DutyExecutionError 会携带（采集器在接口调用处挂载），其余错误一律视为无接口上下文。
+ */
+function extractApiFailure(err: unknown): ApiFailureContext | undefined {
+  return err instanceof DutyExecutionError ? err.apiFailure : undefined;
+}
 
 /**
  * 顶层任务生命周期通用编排调度器 (Top-Level Duty Task Dispatcher)
@@ -145,6 +167,7 @@ export async function dispatchDutyTask(
         const errMsg = riskErrorMessage(err, err instanceof Error ? err.message : String(err), isRisk);
         const customCode = (err as { errorCode?: string })?.errorCode;
         const customRetryable = (err as { retryable?: boolean })?.retryable;
+        const apiFailure = extractApiFailure(err);
         return {
           status: 'FAILED',
           errorCode: isRisk ? 'RISK_VERIFICATION_REQUIRED' : (customCode || 'COLLECT_FAILED'),
@@ -152,6 +175,7 @@ export async function dispatchDutyTask(
           retryable: typeof customRetryable === 'boolean' ? customRetryable : (isRisk ? false : undefined),
           failedPhase: 'collect-orders',
           sideEffectState: 'not_started',
+          apiFailure,
         };
       }
     }
@@ -177,6 +201,7 @@ export async function dispatchDutyTask(
         const errMsg = riskErrorMessage(inspectErr, inspectErr instanceof Error ? inspectErr.message : String(inspectErr), isRisk);
         const customCode = (inspectErr as { errorCode?: string })?.errorCode;
         const customRetryable = (inspectErr as { retryable?: boolean })?.retryable;
+        const apiFailure = extractApiFailure(inspectErr);
         return {
           status: 'FAILED',
           errorCode: isRisk ? 'RISK_VERIFICATION_REQUIRED' : (customCode || 'ORDER_DETAIL_FETCH_FAILED'),
@@ -184,6 +209,7 @@ export async function dispatchDutyTask(
           retryable: typeof customRetryable === 'boolean' ? customRetryable : (isRisk ? false : undefined),
           failedPhase: 'inspect-order-detail',
           sideEffectState: 'not_started',
+          apiFailure,
         };
       }
 
@@ -201,6 +227,14 @@ export async function dispatchDutyTask(
           retryable: false,
           failedPhase: 'parse-order-detail',
           sideEffectState: 'not_started',
+          // 报文已成功拿到却解析失败，多半是接口结构变了——响应实体就是手里的 rawDetail，直接作为诊断依据
+          apiFailure: buildApiFailureContext({
+            apiUrl: DETAIL_API_PATH[taskChannel] ?? `（${taskChannel} 订单详情接口）`,
+            apiMethod: 'POST',
+            httpStatus: 200,
+            body: JSON.stringify(rawDetail),
+            tenantId: resolveDutyTenantId(),
+          }),
         };
       }
 

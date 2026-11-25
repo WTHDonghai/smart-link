@@ -11,7 +11,7 @@ import type {
   DutyTaskCreationBatch,
   DesktopOperationResult,
 } from '../../types';
-import type { DutyPageObservation, IncidentSideEffectState } from '@/src/types/agent';
+import type { ApiFailureContext, DutyPageObservation, IncidentSideEffectState } from '@/src/types/agent';
 import type { ChannelDutyRunner, DutyTaskExecutionResult } from './dutyContracts';
 import { isSupportedDutyTaskType } from './dutyContracts';
 import { MeituanDutyRunner } from './channels/meituan/meituanDutyRunner';
@@ -119,6 +119,8 @@ export interface DutyIncidentCapture {
   /** 失败时外部副作用状态（设计 7.1 sideEffectState；执行器未上报时如实取 unknown） */
   sideEffectState: IncidentSideEffectState;
   orderNo: string | null;
+  /** 接口解析失败时的接口诊断上下文（租户/接口/状态码/响应实体摘录）；非接口类失败为 null */
+  apiFailure: ApiFailureContext | null;
   observePage(): Promise<DutyPageObservation | null>;
 }
 
@@ -1257,6 +1259,7 @@ export class DutyOrchestrationEngine {
           retryable: execRes.retryable,
           sideEffectState: execRes.sideEffectState || 'unknown',
           orderNo: taskOrderId || null,
+          apiFailure: execRes.apiFailure ?? null,
           observePage: async () => {
             try {
               return (await runner.observeActivePage?.()) ?? null;

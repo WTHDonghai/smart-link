@@ -1,5 +1,7 @@
 import type { Page, Request, Response } from 'playwright';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
+import { buildApiFailureContext, readApiResponseMeta, type ApiResponseLike } from '../../apiFailureContext';
+import { resolveDutyTenantId } from '../../platformTokenStore';
 import { emitDutyTaskLog } from '../../dutyTaskLogger';
 import type { DutyTaskLogSink } from '../../dutyTaskLogger';
 import type { DutyUnhandledOrderSummary } from '../../dutyContracts';
@@ -26,6 +28,21 @@ import { dismissMeituanNoticeModals, clickWithModalBypass } from './meituanModal
 import { getMeituanOrderScope } from './meituanCardLocator';
 
 /**
+ * 列表接口失败上下文（租户/接口/HTTP 状态码/响应实体），挂在 DutyExecutionError 上进异常通知。
+ * 响应对象上取不到的项如实标注，构造过程自身不抛错。
+ */
+function buildListApiFailure(res: ApiResponseLike | null, body: string | null) {
+  const meta = readApiResponseMeta(res);
+  return buildApiFailureContext({
+    apiUrl: meta.apiUrl ?? '',
+    apiMethod: meta.apiMethod,
+    httpStatus: meta.httpStatus ?? null,
+    body,
+    tenantId: resolveDutyTenantId(),
+  });
+}
+
+/**
  * 等待美团特定列表网络响应
  */
 export async function waitForMeituanListResponse(
@@ -39,10 +56,13 @@ export async function waitForMeituanListResponse(
 
   const observedPaths = new Set<string>();
   const isListUrl = acceptAllOrdersList ? isMeituanOrderTabListUrl : isMeituanListUrl;
+  // 目标接口请求的实际地址：超时分支据此给出真实观测到的「失败接口」
+  let targetRequestUrl: string | null = null;
   const onRequest = (request: Request) => {
     try {
       if (isListUrl(request.url())) {
         observedPaths.add(new URL(request.url()).pathname);
+        targetRequestUrl = request.url();
       }
     } catch {
       // 无效 URL 不参与诊断
@@ -59,10 +79,13 @@ export async function waitForMeituanListResponse(
       { timeout: getScaledTimeout(ACTION_TIMEOUT.NETWORK) }
     );
     if (response.status() !== 200) {
+      // body 为 null 表示响应体读取失败（与「成功读到空响应体」严格区分，二者根因不同）
+      const errorBody = await response.text().catch(() => null);
       throw new DutyExecutionError(
         `美团${phase}列表接口返回 HTTP ${response.status()}: ${response.url()}`,
         MeituanDutyErrorCode.LIST_HTTP_ERROR,
-        false
+        false,
+        { apiFailure: buildListApiFailure(response, errorBody) }
       );
     }
     return response;
@@ -75,7 +98,19 @@ export async function waitForMeituanListResponse(
     throw new DutyExecutionError(
       `美团${phase}列表响应超时或异常: ${error instanceof Error ? error.message : String(error)}；${evidence}`,
       MeituanDutyErrorCode.LIST_RESPONSE_TIMEOUT,
-      true
+      true,
+      {
+        cause: error,
+        // 未拿到列表接口的可读响应：无 HTTP 状态、无实体，如实标注
+        apiFailure: buildApiFailureContext({
+          // 未观测到目标请求时无接口地址可报，退而给出当前页面地址并明确标注
+          apiUrl: targetRequestUrl ?? `（未观测到目标接口请求，当前页面）${page.url()}`,
+          apiMethod: 'GET',
+          httpStatus: null,
+          body: null,
+          tenantId: resolveDutyTenantId(),
+        }),
+      }
     );
   } finally {
     if (canObserveRequests) {
@@ -251,15 +286,18 @@ export class MeituanListCollector {
 
         // 通过受控 Tab 切换触发刷新，并等待最终的待确认列表响应
         const listResponse = await refreshFn(page);
-        let text: string;
-        try {
-          text = await listResponse.text();
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
+        // body 为 null 表示响应体读取失败（与「成功读到空响应体」严格区分）；保留原始读取错误用于报错
+        let bodyReadError: unknown;
+        const text = await listResponse.text().catch((error: unknown) => {
+          bodyReadError = error;
+          return null;
+        });
+        if (text === null) {
           throw new DutyExecutionError(
-            `美团列表响应内容读取失败: ${errorMessage}`,
+            `美团列表响应内容读取失败: ${bodyReadError instanceof Error ? bodyReadError.message : String(bodyReadError)}`,
             MeituanDutyErrorCode.LIST_RESPONSE_TIMEOUT,
-            true
+            true,
+            { cause: bodyReadError, apiFailure: buildListApiFailure(listResponse, null) }
           );
         }
         let parsedPayload: unknown;
@@ -270,7 +308,12 @@ export class MeituanListCollector {
           throw new DutyExecutionError(
             `美团列表响应非合法 JSON: ${errorMessage}`,
             MeituanDutyErrorCode.LIST_BUSINESS_FAILED,
-            false
+            false,
+            {
+              cause: error,
+              // 验证页/错误页等非 JSON 响应正是需要看响应实体才能定位的场景
+              apiFailure: buildListApiFailure(listResponse, text),
+            }
           );
         }
         const extractionAnomalies: MeituanOrderExtractionAnomaly[] = [];

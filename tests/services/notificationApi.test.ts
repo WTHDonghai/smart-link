@@ -6,6 +6,7 @@ import {
 } from '../../src/services/notificationApi';
 import { MESSAGE_SEND_PATH, MESSAGE_SEND_VARIABLE_ROOT_NAME } from '../../src/services/messageSendApi';
 import type { AgentNotificationConfig } from '../../src/config/agentNotificationConfig';
+import type { ApiFailureContext } from '../../src/types/agent';
 import { clearTokensFromStorage, saveTokensToStorage } from '../../src/services/platformAuth';
 import type { PlatformAuthTokens } from '../../src/types';
 
@@ -120,6 +121,100 @@ describe('buildIncidentNotificationText 确定性模板', () => {
         traceRef: 'AG-1',
       })
     ).toThrow('超出 2000 字上限');
+  });
+});
+
+describe('buildIncidentNotificationText 接口四要素块（租户/接口/响应代码/响应实体）', () => {
+  function buildWithApiFailure(
+    apiFailure: ApiFailureContext,
+    overrides?: Partial<Parameters<typeof buildIncidentNotificationText>[0]>
+  ): string {
+    return buildIncidentNotificationText({
+      hotelName: '青山酒店',
+      channelName: '美团',
+      orderNo: '202611021234',
+      summaryLines: ['渠道接口返回业务错误，自动入单已停止。'],
+      manualAction: '请人工在渠道后台核对订单后重试',
+      traceRef: 'AG-20261125-0001',
+      apiFailure,
+      ...overrides,
+    });
+  }
+
+  const apiFailure: ApiFailureContext = {
+    tenantId: 'INTEG',
+    apiUrl: 'https://ebooking.example.com/api/v1/orders/202611021234',
+    apiMethod: 'POST',
+    httpStatus: 200,
+    apiResponseExcerpt: '{"code":500,"msg":"系统异常"}',
+  };
+
+  it('非接口类失败：文案不包含四要素块', () => {
+    const text = buildText();
+    expect(text).not.toContain('失败租户');
+    expect(text).not.toContain('失败接口');
+    expect(text).not.toContain('响应实体');
+  });
+
+  it('四要素齐全且顺序固定，位于处置建议之前', () => {
+    const text = buildWithApiFailure(apiFailure);
+    expect(text).toContain('失败租户：INTEG');
+    expect(text).toContain('失败接口：POST https://ebooking.example.com/api/v1/orders/202611021234');
+    expect(text).toContain('响应代码：HTTP 200');
+    expect(text).toContain('响应实体：{"code":500,"msg":"系统异常"}');
+    expect(text.indexOf('响应实体')).toBeLessThan(text.indexOf('请人工处理'));
+  });
+
+  it('手机号与姓名明文保留，便于用户核对订单信息（不脱敏）', () => {
+    const text = buildWithApiFailure({
+      ...apiFailure,
+      apiResponseExcerpt: '{"guestName":"张三","mobile":"13800138000","status_msg":"客人信息校验失败"}',
+    });
+    expect(text).toContain('张三');
+    expect(text).toContain('13800138000');
+  });
+
+  it('未获得 HTTP 响应时如实说明，不显示伪造的状态码', () => {
+    const text = buildWithApiFailure({ ...apiFailure, httpStatus: null, apiResponseExcerpt: '（响应体读取失败）' });
+    expect(text).toContain('响应代码：未获得 HTTP 响应');
+    expect(text).toContain('响应实体：（响应体读取失败）');
+  });
+
+  it('接口要素超长时逐字段截断，告警仍发得出去（不因超长丢失）', () => {
+    // 模拟最坏情况：URL、实体、租户全部超长，叠加模型给出的最长摘要与建议
+    const text = buildWithApiFailure(
+      {
+        tenantId: 'T'.repeat(200),
+        apiUrl: `https://ebooking.example.com/${'path/'.repeat(200)}`,
+        apiMethod: 'POST',
+        httpStatus: 502,
+        apiResponseExcerpt: '<html>'.repeat(200),
+      },
+      {
+        summaryLines: ['摘'.repeat(200), `已观察事实：${'事'.repeat(160)}；${'实'.repeat(160)}`],
+        manualAction: '建'.repeat(200),
+      }
+    );
+
+    expect(text.length).toBeLessThanOrEqual(MAX_NOTIFICATION_TEXT_LENGTH);
+    // 截断发生在接口要素上，处置建议与处理记录完整保留
+    expect(text).toContain('失败租户：TTTT');
+    expect(text).toContain('响应代码：HTTP 502');
+    expect(text).toContain(`请人工处理：${'建'.repeat(200)}`);
+    expect(text).toContain('处理记录：AG-20261125-0001');
+  });
+
+  it('空字段不会被截断成空行：缺省值如实显示', () => {
+    const text = buildWithApiFailure({
+      tenantId: '',
+      apiUrl: '',
+      apiMethod: '',
+      httpStatus: null,
+      apiResponseExcerpt: '',
+    });
+    expect(text).toContain('失败租户：unknown');
+    expect(text).toContain('失败接口：');
+    expect(text).toContain('响应实体：（响应体为空）');
   });
 });
 

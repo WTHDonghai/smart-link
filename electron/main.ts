@@ -241,6 +241,7 @@ function registerAgentIpcHandlers(): void {
       errorMessage: capture.errorMessage,
       retryable: capture.retryable ?? null,
       sideEffectState: capture.sideEffectState,
+      apiFailure: capture.apiFailure,
       observePage: capture.observePage,
     };
 

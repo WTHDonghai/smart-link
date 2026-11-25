@@ -13,10 +13,13 @@ import {
   humanDelay,
   isElementVisible,
 } from '../../dutyTimingConfig';
-import { assertNoDouyinPageRisk, assertNoDouyinResponseRisk, recordDouyinResponseFailure } from './douyinRiskGuard';
+import { logSensitiveApiFallback } from '../../apiFailureContext';
+import { resolveDutyTenantId } from '../../platformTokenStore';
+import { assertNoDouyinPageRisk, assertNoDouyinResponseRisk, buildDouyinApiFailureContext, recordDouyinResponseFailure } from './douyinRiskGuard';
 import { dismissDouyinNoticeModals } from './douyinModalGuard';
 import { getDouyinOrderScope, locateDouyinOrderCard } from './douyinCardLocator';
 import {
+  DOUYIN_SECRET_NUM_PATH,
   isDouyinOrderDetailUrl,
   isDouyinSecretNumUrl,
   extractDouyinRealPhoneFromSecretNumResponse,
@@ -148,45 +151,41 @@ export class DouyinDetailInspector {
           httpStatus: response.status(),
           apiUrl: response.url(),
         });
-        const errorBody = await response.text().catch((error: unknown) => {
-          throw new DutyExecutionError(
-            `抖音详情接口返回 HTTP ${response.status()}，响应体读取失败: ${error instanceof Error ? error.message : String(error)}`,
-            DouyinDutyErrorCode.ORDER_DETAIL_HTTP_ERROR,
-            false,
-            { cause: error }
-          );
-        });
-        assertNoDouyinResponseRisk(errorBody, {
+        // 响应体读取失败不单独成错：失败上下文如实标注「读取失败」，主错误仍是 HTTP 状态异常
+        const errorBody = await response.text().catch(() => null);
+        const httpFailureContext = {
           apiUrl: response.url(), httpStatus: response.status(), method: response.request?.().method(),
-        }, '详情接口 HTTP 异常');
-        recordDouyinResponseFailure(errorBody, {
-          apiUrl: response.url(), httpStatus: response.status(), method: response.request?.().method(),
-        }, '详情接口 HTTP 异常');
+        };
+        if (errorBody !== null) {
+          assertNoDouyinResponseRisk(errorBody, httpFailureContext, '详情接口 HTTP 异常');
+          recordDouyinResponseFailure(errorBody, httpFailureContext, '详情接口 HTTP 异常');
+        }
         await assertNoDouyinPageRisk(page, '详情接口 HTTP 异常');
         throw new DutyExecutionError(
           `抖音订单「${cleanOrderId}」详情接口返回异常 HTTP 状态码: ${response.status()}`,
           DouyinDutyErrorCode.ORDER_DETAIL_HTTP_ERROR,
-          false
+          false,
+          { apiFailure: buildDouyinApiFailureContext(errorBody, httpFailureContext, resolveDutyTenantId()) }
         );
       }
 
       // 6. 反序列化与业务校验
-      let responseText: string | undefined;
+      let responseText: string | null = null;
       try {
-        const text = await response.text().catch((err) => {
-          throw new Error(`读取响应文本失败: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-        });
-        responseText = text;
-        assertNoDouyinResponseRisk(text, {
+        responseText = await response.text();
+        const parseCheckContext = {
           apiUrl: response.url(), httpStatus: response.status(), method: response.request?.().method(),
-        }, '详情接口报文检查');
-        rawDetail = parseDouyinDetailPayload(text, cleanOrderId);
+        };
+        assertNoDouyinResponseRisk(responseText, parseCheckContext, '详情接口报文检查');
+        rawDetail = parseDouyinDetailPayload(responseText, cleanOrderId);
       } catch (err) {
         if (err instanceof DutyExecutionError && err.errorCode === DouyinDutyErrorCode.RISK_VERIFICATION_REQUIRED) throw err;
-        if (responseText !== undefined) {
-          recordDouyinResponseFailure(responseText, {
-            apiUrl: response.url(), httpStatus: response.status(), method: response.request?.().method(),
-          }, '详情报文解析失败', err);
+        // 无论响应体是否读到，接口地址/方法/HTTP 状态都已观测到，失败上下文一律附带
+        const parseFailureContext = {
+          apiUrl: response.url(), httpStatus: response.status(), method: response.request?.().method(),
+        };
+        if (responseText !== null) {
+          recordDouyinResponseFailure(responseText, parseFailureContext, '详情报文解析失败', err);
         }
         logger.error(`[抖音详情] 订单「${cleanOrderId}」详情解析失败: ${err instanceof Error ? err.message : String(err)}`, {
           module: 'DUTY_TASK',
@@ -198,7 +197,10 @@ export class DouyinDetailInspector {
           `抖音订单「${cleanOrderId}」详情解析失败（诊断原因: ${err instanceof Error ? err.message : String(err)}）`,
           DouyinDutyErrorCode.ORDER_DETAIL_FIELD_MISSING,
           false,
-          { cause: err }
+          {
+            cause: err,
+            apiFailure: buildDouyinApiFailureContext(responseText, parseFailureContext, resolveDutyTenantId()),
+          }
         );
       }
 
@@ -340,10 +342,14 @@ export class DouyinDetailInspector {
 
 
   /**
-   * 点击详情区「一键复制」触发 get_secret_num 接口，拦截响应提取真实手机号
+   * 点击详情区「一键复制」触发 get_secret_num 接口，拦截响应提取真实手机号。
    * 生产通道依据 docs/channels/douyin/02-order-api-spec.md §4 同接口双语义结论：
    * 电话图标通道返回隐私虚拟号（带「转」分机）已废弃；「一键复制」触发同接口返回真实手机号。
    * 实测点击后接口会被连续调用两次、仅一次携带手机号，必须循环收集丢弃空响应。
+   *
+   * 降级口径（2026-11-25 决策）：拿不到手机号不阻断搬单——联系电话按空值入单，详情主体照常使用。
+   * 因此这里不发告警（告警只在任务失败时产生），接口失败在调用处记一条完整的
+   * SENSITIVE_API_FALLBACK 日志，需要时按订单号查。
    */
   private async copyAndCaptureRealPhone(
     page: Page,
@@ -380,42 +386,41 @@ export class DouyinDetailInspector {
       // 4. 等待循环收集结果（首次响应可能为空，循环内已丢弃继续等待）
       const realPhone = await realPhonePromise;
       if (!realPhone) {
-        logger.warn(`[抖音详情] 订单「${cleanOrderId}」真实手机号获取失败：等待窗口内未捕获到携带真实手机号的接口响应，联系电话将按空值策略处理`, {
-          module: 'DUTY_TASK',
-          channelId: 'DOUYIN',
-          orderNo: cleanOrderId,
-        });
         return rawDetail;
       }
 
-      logger.info(`[抖音详情] 订单「${cleanOrderId}」真实手机号获取成功: ${realPhone}`, {
+      logger.info(`[抖音详情] 订单「${cleanOrderId}」真实手机号获取成功`, {
         module: 'DUTY_TASK',
         channelId: 'DOUYIN',
         orderNo: cleanOrderId,
       });
       return applyDouyinDecryptedPhone(rawDetail, realPhone);
     } catch (err) {
+      // 风控命中原样上抛（走 RISK_VERIFICATION_REQUIRED 告警链）；其余页面操作意外降级不炸详情
       if (err instanceof DutyExecutionError && err.errorCode === DouyinDutyErrorCode.RISK_VERIFICATION_REQUIRED) throw err;
-      logger.warn(`[抖音详情] 订单「${cleanOrderId}」获取真实手机号异常: ${err instanceof Error ? err.message : String(err)}`, {
+      const errText = err instanceof Error ? err.message : String(err);
+      logger.warn(`[抖音详情] 订单「${cleanOrderId}」获取真实手机号异常，联系电话将按空值策略处理: ${errText}`, {
         module: 'DUTY_TASK',
         channelId: 'DOUYIN',
         orderNo: cleanOrderId,
         meta: { originalError: serializeDouyinOriginalError(err) },
       });
+      return rawDetail;
     } finally {
       await dismissDouyinNoticeModals(page, scope).catch(() => false);
     }
-
-    return rawDetail;
   }
 
   /**
    * 循环等待携带真实手机号的 get_secret_num 响应：
    * 实测点击「一键复制」后接口连续调用两次、仅一次 secret_nums 携带手机号（首次可能为空），
-   * 空响应丢弃继续等待；每个响应先过风控断言（命中验证特征立即阻断），响应体读取失败立即上抛交由外层异常路径，预算耗尽返回 null。
+   * 空响应丢弃继续等待；每个响应先过风控断言（命中验证特征立即阻断）。
+   * 其余接口故障不抛错，在故障发生的分支就地记录降级现场后返回 null。
    */
   private async waitForRealPhoneResponse(page: Page, cleanOrderId: string): Promise<string | null> {
     const deadline = Date.now() + getScaledTimeout(ACTION_TIMEOUT.NETWORK);
+    // 最后一次观测到的响应现场：预算耗尽时据此记录（未收到任何响应则为 null）
+    let lastObserved: { url: string; method?: string; status: number; body: string } | null = null;
 
     while (Date.now() < deadline) {
       const remainingMs = deadline - Date.now();
@@ -425,19 +430,41 @@ export class DouyinDetailInspector {
           (res) => isDouyinSecretNumUrl(res.url()),
           { timeout: remainingMs }
         );
-      } catch {
-        // 等待预算耗尽：窗口内未捕获到携带真实手机号的响应
+      } catch (err) {
+        // 等待被拒绝：多数是预算耗尽，但页面导航/销毁等也会走到这里——按实际错误信息如实记录，不一律归为超时
+        const reason = err instanceof Error ? err.message : String(err);
+        logSensitiveApiFallback({
+          channelId: 'DOUYIN',
+          reason: /timeout/i.test(reason) ? 'wait_timeout_no_response' : 'wait_interrupted',
+          message: `真实手机号接口（get_secret_num）等待失败，窗口内未捕获到任何响应（${reason.slice(0, 160)}）`,
+          orderNo: cleanOrderId,
+          // 未观测到响应：只给出按路径匹配规则确定的预期接口地址，并明确标注不是观测结果
+          apiUrl: `（预期接口，未观测到响应）…${DOUYIN_SECRET_NUM_PATH}`,
+          apiMethod: 'UNKNOWN',
+          httpStatus: null,
+        });
         return null;
       }
 
-      const responseText = await response.text().catch((error: unknown) => {
-        throw new DutyExecutionError(
-          `读取真实手机号接口响应体失败: ${error instanceof Error ? error.message : String(error)}`,
-          DouyinDutyErrorCode.ORDER_DETAIL_FIELD_MISSING,
-          false,
-          { cause: error }
-        );
-      });
+      const responseText = await response.text().catch(() => null);
+      if (responseText === null) {
+        logSensitiveApiFallback({
+          channelId: 'DOUYIN',
+          reason: 'body_read_failed',
+          message: `真实手机号接口（get_secret_num）HTTP ${response.status()} 响应体读取失败`,
+          orderNo: cleanOrderId,
+          apiUrl: response.url(),
+          apiMethod: response.request?.().method(),
+          httpStatus: response.status(),
+        });
+        return null;
+      }
+      lastObserved = {
+        url: response.url(),
+        method: response.request?.().method(),
+        status: response.status(),
+        body: responseText,
+      };
       assertNoDouyinResponseRisk(responseText, {
         apiUrl: response.url(), httpStatus: response.status(), method: response.request?.().method(),
       }, '真实手机号接口响应');
@@ -453,6 +480,17 @@ export class DouyinDetailInspector {
       );
     }
 
+    // 预算耗尽（收到过响应但均未携带手机号）：附最后一次响应实体，便于判断是接口改字段还是确实无数据
+    logSensitiveApiFallback({
+      channelId: 'DOUYIN',
+      reason: 'empty_responses',
+      message: '真实手机号接口（get_secret_num）连续响应均未携带手机号，等待预算耗尽',
+      orderNo: cleanOrderId,
+      apiUrl: lastObserved?.url,
+      apiMethod: lastObserved?.method,
+      httpStatus: lastObserved?.status ?? null,
+      body: lastObserved?.body ?? null,
+    });
     return null;
   }
 }

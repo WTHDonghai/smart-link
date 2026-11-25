@@ -450,9 +450,9 @@ describe('DouyinDetailInspector (Single Responsibility & Benchmark against Meitu
     expect(innerData.guest_info.buyer.phone).toBe('18082151396');
   });
 
-  it('get_secret_num 响应体读取失败时应 Fail-Fast 上抛外层告警并按空值策略返回原始详情（禁止吞为空串续等）', async () => {
+  it('get_secret_num 响应体读取失败时在接口调用处记录降级现场并按空值策略返回原始详情（禁止吞为空串续等）', async () => {
     const inspector = new DouyinDetailInspector();
-    const warnSpy = vi.spyOn(logger, 'warn');
+    const trackSpy = vi.spyOn(logger, 'track');
 
     const mockRawWithCipher = {
       order_base_info: { order_id: '1112769276121338025' },
@@ -536,10 +536,19 @@ describe('DouyinDetailInspector (Single Responsibility & Benchmark against Meitu
       refreshOrderList: vi.fn(),
     });
 
-    // 读取失败被显式上抛到外层异常路径告警（携带失败原因），而非吞掉后续等
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('读取真实手机号接口响应体失败: Response body is unavailable'),
-      expect.objectContaining({ orderNo: '1112769276121338025' })
+    // 读取失败不得被吞成空串继续等待：在接口调用处记一条结构化降级日志，带真实观测到的接口四要素
+    expect(trackSpy).toHaveBeenCalledWith(
+      'SENSITIVE_API_FALLBACK',
+      expect.objectContaining({
+        level: 'ERROR',
+        channelId: 'DOUYIN',
+        orderNo: '1112769276121338025',
+        httpStatus: 200,
+        // 接口地址去掉 query；方法/状态为实际观测值
+        apiUrl: 'https://life.douyin.com/life/trade_view/v1/common/get_secret_num',
+        apiMethod: 'GET',
+        meta: expect.objectContaining({ reason: 'body_read_failed' }),
+      })
     );
     // 按空值策略返回原始详情：未注入 decryptedPhone，联系人保持脱敏原样
     expect(result.decryptedPhone).toBeUndefined();

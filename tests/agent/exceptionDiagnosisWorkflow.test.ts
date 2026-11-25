@@ -33,6 +33,7 @@ function buildCapture(overrides?: Partial<IncidentCaptureInput>): IncidentCaptur
     errorMessage: '定位订单卡片超时 ORDER_CARD_NOT_FOUND',
     retryable: true,
     sideEffectState: 'not_started',
+    apiFailure: null,
     observePage: async () => ({
       observedAt: '2026-11-03T10:00:00.000Z',
       pageUrl: 'https://ota.example.com/orders',

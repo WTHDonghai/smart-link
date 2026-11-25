@@ -1,8 +1,10 @@
 import type { Page } from 'playwright';
 import type { DouyinPageRiskEvidence, DouyinResponseRiskContext, DouyinRiskEvidence, DouyinRiskMatch } from '@/src/types/douyinRisk';
+import type { ApiFailureContext } from '@/src/types/agent';
 import { findDouyinResponseRisk, redactDouyinDiagnosticText, redactDouyinDiagnosticUrl, serializeDouyinOriginalError } from '@/src/utils/douyinRiskDiagnostics';
 import { OTA_RISK_TEXT_PATTERN } from '@/src/utils/otaRiskPatterns';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
+import { buildApiFailureContext, stripUrlQuery } from '../../apiFailureContext';
 import { logger } from '@/src/services/logger';
 import { DutyExecutionError, DouyinDutyErrorCode } from './douyinDutyContracts';
 
@@ -54,6 +56,22 @@ export function assertNoDouyinResponseRisk(
   if (riskEvidence) throwDouyinRisk(riskEvidence, checkpoint, undefined, text);
 }
 
+/**
+ * 构造抖音接口失败上下文（租户/接口/HTTP 状态码/响应实体摘录），挂到 DutyExecutionError 上
+ * 随失败事件透出，最终进入异常通知。口径见 apiFailureContext.ts（明文、去 query、截断）。
+ */
+export function buildDouyinApiFailureContext(
+  body: string | null, context: DouyinResponseRiskContext, tenantId: string
+): ApiFailureContext {
+  return buildApiFailureContext({
+    apiUrl: context.apiUrl,
+    apiMethod: context.method,
+    httpStatus: typeof context.httpStatus === 'number' ? context.httpStatus : null,
+    body,
+    tenantId,
+  });
+}
+
 /** 非风控接口错误同样保留报文，便于定位真实业务失败，不伪造风控证据。 */
 export function recordDouyinResponseFailure(
   text: string, context: DouyinResponseRiskContext, checkpoint: string, error?: unknown
@@ -62,8 +80,8 @@ export function recordDouyinResponseFailure(
   logger.track('DOUYIN_API_RESPONSE_FAILED', {
     level: 'ERROR', module: 'DUTY_TASK', channelId: 'DOUYIN',
     message: '抖音接口处理失败，原始响应已记录',
-    apiUrl: redactDouyinDiagnosticUrl(context.apiUrl), apiMethod: context.method, httpStatus: context.httpStatus,
-    apiResponse: redactDouyinDiagnosticText(text),
+    apiUrl: stripUrlQuery(context.apiUrl), apiMethod: context.method, httpStatus: context.httpStatus,
+    apiResponse: text,
     details: JSON.stringify({ checkpoint, originalError }),
     meta: { checkpoint, originalError },
   });

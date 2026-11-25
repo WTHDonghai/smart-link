@@ -52,6 +52,8 @@ export function buildExceptionDiagnosisMessages(incident: ExceptionIncident): Mo
       sideEffectState: incident.sideEffectState,
       occurredAt: incident.occurredAt,
     },
+    // 接口解析失败时的诊断要素：租户/接口/HTTP 状态码/响应实体摘录（采集点已脱敏）
+    apiFailure: incident.apiFailure,
     pageObservation: observation,
   };
 

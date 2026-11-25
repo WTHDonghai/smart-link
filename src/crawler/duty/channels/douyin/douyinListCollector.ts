@@ -1,4 +1,5 @@
 import type { Page, Response, Locator, Request } from 'playwright';
+import type { DouyinResponseRiskContext } from '@/src/types/douyinRisk';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import type { DutyUnhandledOrderSummary } from '../../dutyContracts';
 import {
@@ -21,7 +22,9 @@ import {
   humanDelay,
   getScaledTimeout,
 } from '../../dutyTimingConfig';
-import { assertNoDouyinPageRisk, assertNoDouyinResponseRisk, recordDouyinResponseFailure } from './douyinRiskGuard';
+import { assertNoDouyinPageRisk, assertNoDouyinResponseRisk, buildDouyinApiFailureContext, recordDouyinResponseFailure } from './douyinRiskGuard';
+import { buildApiFailureContext, readApiResponseMeta, type ApiResponseLike } from '../../apiFailureContext';
+import { resolveDutyTenantId } from '../../platformTokenStore';
 import { dismissDouyinNoticeModals, clickWithModalBypass } from './douyinModalGuard';
 
 export const TAB_TEXT_NEW = '新订/变更';
@@ -34,6 +37,16 @@ export const TAB_TEXT_CANCEL = '取消/退款';
  * 仅作用于抖音接口响应等待，不影响其他渠道与交互时序阶梯。
  */
 export const DOUYIN_API_RESPONSE_TIMEOUT_MS = 15_000;
+
+/**
+ * 从响应对象安全读出风控判定所需的接口/状态/方法。
+ * 取不到时 httpStatus 记 0（非合法 HTTP 状态码，表示「未取得」）：风控断言只把 apiUrl 写进证据、
+ * 不依据状态码做判定，因此缺值不影响风控结论，同时保证构造过程自身不会抛错。
+ */
+function toRiskContext(res: ApiResponseLike | null | undefined): DouyinResponseRiskContext {
+  const meta = readApiResponseMeta(res);
+  return { apiUrl: meta.apiUrl ?? '', httpStatus: meta.httpStatus ?? 0, method: meta.apiMethod };
+}
 
 /**
  * 等待抖音特定列表网络响应。
@@ -53,6 +66,8 @@ export async function waitForDouyinListResponse(
 
   const observedPostPaths = new Set<string>();
   let targetRequestObserved = false;
+  // 目标接口请求的实际地址：超时分支据此给出真实观测到的「失败接口」
+  let targetRequestUrl: string | null = null;
   const onRequest = (request: Request) => {
     try {
       if (request.method() !== 'POST') return;
@@ -60,6 +75,7 @@ export async function waitForDouyinListResponse(
       observedPostPaths.add(new URL(url).pathname);
       if (isTargetUrl(url)) {
         targetRequestObserved = true;
+        targetRequestUrl = url;
       }
     } catch {
       // 无效 URL 不参与诊断
@@ -84,24 +100,18 @@ export async function waitForDouyinListResponse(
       { timeout: getScaledTimeout(DOUYIN_API_RESPONSE_TIMEOUT_MS) }
     );
     if (response.status() !== 200) {
-      const text = await response.text().catch((error: unknown) => {
-        throw new DutyExecutionError(
-          `抖音「${phase}」列表接口返回 HTTP ${response.status()}，响应体读取失败: ${error instanceof Error ? error.message : String(error)}`,
-          DouyinDutyErrorCode.LIST_HTTP_ERROR,
-          false,
-          { cause: error }
-        );
-      });
-      assertNoDouyinResponseRisk(text, {
-        apiUrl: response.url(), httpStatus: response.status(), method: response.request().method(),
-      }, `列表接口 HTTP 异常：${phase}`);
-      recordDouyinResponseFailure(text, {
-        apiUrl: response.url(), httpStatus: response.status(), method: response.request().method(),
-      }, `列表接口 HTTP 异常：${phase}`);
+      const failureContext = toRiskContext(response);
+      // 响应体读取失败：仍按 HTTP 错误上抛（不得落入下方超时分支），上下文如实标注「响应体读取失败」
+      const text = await response.text().catch(() => null);
+      if (text !== null) {
+        assertNoDouyinResponseRisk(text, failureContext, `列表接口 HTTP 异常：${phase}`);
+        recordDouyinResponseFailure(text, failureContext, `列表接口 HTTP 异常：${phase}`);
+      }
       throw new DutyExecutionError(
         `抖音「${phase}」列表接口返回 HTTP ${response.status()}: ${response.url()}`,
         DouyinDutyErrorCode.LIST_HTTP_ERROR,
-        false
+        false,
+        { apiFailure: buildDouyinApiFailureContext(text, failureContext, resolveDutyTenantId()) }
       );
     }
     return response;
@@ -121,7 +131,18 @@ export async function waitForDouyinListResponse(
       `抖音「${phase}」列表响应超时或异常: ${error instanceof Error ? error.message : String(error)} ${statusDetail}`,
       DouyinDutyErrorCode.LIST_RESPONSE_TIMEOUT,
       true,
-      { cause: error }
+      {
+        cause: error,
+        // 未拿到目标接口的可读响应：状态码按实际观测填写（可能从未收到），实体如实说明
+        apiFailure: buildApiFailureContext({
+          // 未观测到目标请求时无接口地址可报，退而给出当前页面地址并明确标注
+          apiUrl: targetRequestUrl ?? `（未观测到目标接口请求，当前页面）${page.url()}`,
+          apiMethod: 'POST',
+          httpStatus: lastObservedStatus ?? null,
+          body: null,
+          tenantId: resolveDutyTenantId(),
+        }),
+      }
     );
   } finally {
     if (canObserveRequests) {
@@ -280,41 +301,64 @@ export class DouyinListCollector {
 
         // 4. 调用底层 Page Action 获取权威网络响应
         const response = await refreshFn(page, orderStatus);
+        // 响应体读取失败：保留原始读取错误用于报错，上下文如实标注「响应体读取失败」
+        let bodyReadError: unknown;
         const text = await response.text().catch((error: unknown) => {
-          throw new DutyExecutionError('抖音列表接口响应体读取失败', DouyinDutyErrorCode.LIST_BUSINESS_FAILED, false, { cause: error });
+          bodyReadError = error;
+          return null;
         });
+        if (text === null) {
+          const readErrorText = bodyReadError instanceof Error ? bodyReadError.message : String(bodyReadError);
+          throw new DutyExecutionError(
+            `抖音「${tabLabel}」列表接口响应体读取失败: ${readErrorText}`,
+            DouyinDutyErrorCode.LIST_BUSINESS_FAILED,
+            false,
+            {
+              cause: bodyReadError,
+              apiFailure: buildDouyinApiFailureContext(null, toRiskContext(response), resolveDutyTenantId()),
+            }
+          );
+        }
         let parsedPayload: unknown;
         try {
           parsedPayload = JSON.parse(text);
         } catch (error) {
-          assertNoDouyinResponseRisk(text, {
-            apiUrl: response.url(), httpStatus: response.status(), method: response.request().method(),
-          }, `列表响应非 JSON：${tabLabel}`);
-          recordDouyinResponseFailure(text, {
-            apiUrl: response.url(), httpStatus: response.status(), method: response.request().method(),
-          }, `列表响应非 JSON：${tabLabel}`, error);
+          const failureContext = toRiskContext(response);
+          assertNoDouyinResponseRisk(text, failureContext, `列表响应非 JSON：${tabLabel}`);
+          recordDouyinResponseFailure(text, failureContext, `列表响应非 JSON：${tabLabel}`, error);
           throw new DutyExecutionError(
             `抖音「${tabLabel}」列表响应非合法 JSON`,
             DouyinDutyErrorCode.LIST_BUSINESS_FAILED,
             false,
-            { cause: error }
+            { cause: error, apiFailure: buildDouyinApiFailureContext(text, failureContext, resolveDutyTenantId()) }
           );
         }
 
         // 仅在业务状态失败时检查列表响应，避免正常订单备注中的词扩大拦截范围。
+        // 这里只负责风控判定；业务失败本身由下方解析器统一 Fail-Fast（保留 status_msg 文案）。
         if (parsedPayload && typeof parsedPayload === 'object' && (parsedPayload as Record<string, unknown>).status_code !== 0) {
-          assertNoDouyinResponseRisk(text, {
-            apiUrl: response.url(), httpStatus: response.status(), method: response.request().method(),
-          }, `列表业务状态异常：${tabLabel}`, 'status_msg');
-          recordDouyinResponseFailure(text, {
-            apiUrl: response.url(), httpStatus: response.status(), method: response.request().method(),
-          }, `列表业务状态异常：${tabLabel}`);
+          assertNoDouyinResponseRisk(text, toRiskContext(response), `列表业务状态异常：${tabLabel}`, 'status_msg');
         }
 
-        // 5. 业务解析归集
-        const orders = orderStatus === DutyOrderStatus.CANCEL
-          ? parseDouyinRefundOrderListResponse(parsedPayload)
-          : parseDouyinBookOrderListResponse(parsedPayload);
+        // 5. 业务解析归集（业务状态码校验由 extractDouyinOrdersFromPayload 统一 Fail-Fast，保留 status_msg 文案）
+        let orders: DutyUnhandledOrderSummary[];
+        try {
+          orders = orderStatus === DutyOrderStatus.CANCEL
+            ? parseDouyinRefundOrderListResponse(parsedPayload)
+            : parseDouyinBookOrderListResponse(parsedPayload);
+        } catch (parseError) {
+          // 解析层的业务失败在此补回接口上下文：解析器拿不到 URL/租户，失败源头仍是这次接口调用
+          if (!(parseError instanceof DutyExecutionError)) throw parseError;
+          if (parseError.errorCode === DouyinDutyErrorCode.RISK_VERIFICATION_REQUIRED) throw parseError;
+          const failureContext = toRiskContext(response);
+          recordDouyinResponseFailure(text, failureContext, `列表业务状态异常：${tabLabel}`, parseError);
+          throw new DutyExecutionError(
+            parseError.message,
+            parseError.errorCode,
+            parseError.retryable,
+            { cause: parseError, apiFailure: buildDouyinApiFailureContext(text, failureContext, resolveDutyTenantId()) }
+          );
+        }
 
         emitDutyTaskLog('DOUYIN', audit, {
           level: 'INFO',

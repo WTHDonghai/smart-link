@@ -46,6 +46,8 @@ describe('meituanListCollector', () => {
       const mockResponse = {
         status: () => 502,
         url: () => 'https://eb.meituan.com/api/v2/task/list',
+        text: async () => 'bad gateway',
+        request: () => ({ method: () => 'GET' }),
       } as unknown as Response;
 
       const mockPage = {

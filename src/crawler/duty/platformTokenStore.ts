@@ -10,6 +10,9 @@ export interface FilePersistenceResult {
   error?: string;
 }
 
+/** 租户标识读缓存：键为 token 文件的 (mtime, size)，文件重写后自动失效 */
+let tenantIdCache: { key: string; value: string } | null = null;
+
 /**
  * 获取 Electron 标准用户数据目录下的 Token 缓存文件路径
  */
@@ -59,6 +62,30 @@ export function loadPlatformTokenFile(filePath = getDefaultTokenCacheFile()): Pl
       details: error instanceof Error ? error.message : String(error),
     });
     return null;
+  }
+}
+
+/**
+ * 当前登录租户标识，供接口失败上下文透出（通知里的「失败租户」）。
+ *
+ * token 文件每次续期/重登都会重写且 updatedAt 随之变化，以它作缓存键：
+ * 切换租户登录后下一次读取即拿到新值，同时避免值守热路径上反复同步读盘。
+ * 读不到或值缺失时如实返回 unknown，不猜测。
+ */
+export function resolveDutyTenantId(filePath: string = getDefaultTokenCacheFile()): string {
+  try {
+    const stat = fs.statSync(filePath);
+    const cacheKey = `${stat.mtimeMs}:${stat.size}`;
+    const cached = tenantIdCache;
+    if (cached && cached.key === cacheKey) {
+      return cached.value;
+    }
+    const tenantId = loadPlatformTokenFile(filePath)?.tenantId?.trim();
+    const resolved = tenantId && tenantId !== 'DEFAULT' ? tenantId : 'unknown';
+    tenantIdCache = { key: cacheKey, value: resolved };
+    return resolved;
+  } catch {
+    return 'unknown';
   }
 }
 

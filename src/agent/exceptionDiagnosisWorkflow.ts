@@ -14,6 +14,7 @@
  */
 
 import type {
+  ApiFailureContext,
   DiagnosisConclusion,
   DiagnosisRunResult,
   DutyPageObservation,
@@ -59,6 +60,8 @@ export interface IncidentCaptureInput {
   retryable: boolean | null;
   /** 失败时外部副作用状态（设计 7.1 sideEffectState） */
   sideEffectState: IncidentSideEffectState;
+  /** 接口解析失败时的接口诊断上下文（租户/接口/状态码/响应实体摘录）；非接口类失败为 null */
+  apiFailure: ApiFailureContext | null;
   /** 在引擎缝隙内同步采集页面现场；观察失败返回 null（如实记录证据缺失） */
   observePage(): Promise<DutyPageObservation | null>;
 }
@@ -246,6 +249,7 @@ export async function runExceptionDiagnosis(
     sideEffectState: capture.sideEffectState,
     occurredAt: new Date(now()).toISOString(),
     observation,
+    apiFailure: capture.apiFailure,
   };
 
   const emitter = new AgentTraceEmitter({
@@ -417,6 +421,7 @@ export async function runExceptionDiagnosis(
       ],
       manualAction: conclusion.manualAction,
       traceRef: incident.incidentId,
+      apiFailure: incident.apiFailure,
     });
   } catch (error) {
     const reason = describeErrorMessage(error);

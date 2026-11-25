@@ -38,6 +38,8 @@ export interface DutyTaskExecutionResult {
   failedPhase?: string;
   /** 失败时外部副作用状态；副作用步骤（入单提交/页面确认）失败时无法断言未生效，如实取 unknown（设计 7.1） */
   sideEffectState?: IncidentSideEffectState;
+  /** 接口解析失败时的接口诊断上下文（租户/接口/HTTP 状态码/响应实体摘录，均已脱敏）；非接口类失败缺省 */
+  apiFailure?: import('@/src/types/agent').ApiFailureContext;
 }
 
 export interface DutyUnhandledOrderSummary {
@@ -78,12 +80,20 @@ export interface ExtractedOrderDetail {
 export class DutyExecutionError extends Error {
   public readonly errorCode: string;
   public readonly retryable?: boolean;
+  /** 接口解析失败时的接口诊断上下文（脱敏后），供异常通知透出租户/接口/状态码/响应实体 */
+  public readonly apiFailure?: import('@/src/types/agent').ApiFailureContext;
 
-  constructor(message: string, errorCode: string, retryable?: boolean, options?: ErrorOptions) {
+  constructor(
+    message: string,
+    errorCode: string,
+    retryable?: boolean,
+    options?: ErrorOptions & { apiFailure?: import('@/src/types/agent').ApiFailureContext }
+  ) {
     super(message.includes(errorCode) ? message : `[${errorCode}] ${message}`, options);
     this.name = 'DutyExecutionError';
     this.errorCode = errorCode;
     this.retryable = retryable;
+    this.apiFailure = options?.apiFailure;
     Object.setPrototypeOf(this, DutyExecutionError.prototype);
   }
 }

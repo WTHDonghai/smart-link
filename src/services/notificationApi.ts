@@ -6,10 +6,12 @@
  * - 登录态复用桌面端会话，主进程不续期（约束详见 messageSendApi 头注释）；
  * - 服务端只承诺受理（任务投递到消息队列），无送达回执，状态收敛为
  *   accepted（受理）/ failed（明确拒绝）/ unknown（结果未知）；
- * - 通知文案使用确定性模板构造（不经过模型），字段缺失时立即报错，不做静默截断或兜底拼接。
+ * - 通知文案使用确定性模板构造（不经过模型），必填字段缺失时立即报错，不用占位值兜底；
+ *   接口四要素块逐字段限长，保证接口类异常的通知一定发得出去。
  */
 
 import type { AgentNotificationConfig } from '../config/agentNotificationConfig';
+import type { ApiFailureContext } from '../types/agent';
 import { sendMessage, MESSAGE_SEND_VARIABLE_ROOT_NAME, type MessageSendClientDeps } from './messageSendApi';
 import { getPlatformBaseUrl, loadTokensFromStorage } from './platformAuth';
 
@@ -35,7 +37,23 @@ export interface IncidentNotificationInput {
   manualAction: string;
   /** 本机可查询的处理记录编号（如 AG-20261015-xxxx） */
   traceRef: string;
+  /**
+   * 接口诊断上下文（可选，接口调用失败时提供）：租户/接口/HTTP 状态码/响应实体摘录。
+   * 明文不脱敏（便于用户核对订单信息）；各字段在文案内按上限截断，保证通知一定发得出去。
+   */
+  apiFailure?: ApiFailureContext | null;
 }
+
+/**
+ * 通知内接口要素各字段的展示上限。
+ * 四要素块总预算 = 租户 40 + 接口 200 + 实体 300 + 标签，合计远小于通知上限；
+ * 完整现场不靠通知承载，按处理记录号查任务日志。
+ */
+const API_FIELD_LIMITS = {
+  tenantId: 40,
+  apiLine: 200,
+  excerpt: 300,
+} as const;
 
 function requireNonEmpty(value: string, fieldName: string): string {
   const trimmed = value.trim();
@@ -45,9 +63,27 @@ function requireNonEmpty(value: string, fieldName: string): string {
   return trimmed;
 }
 
+function clip(value: string, maxLength: number): string {
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}…` : normalized;
+}
+
+/** 接口四要素块：失败租户 / 失败接口 / 响应代码 / 响应实体（字段逐个限长，不撑爆通知） */
+function buildApiFailureLines(apiFailure: ApiFailureContext): string[] {
+  const apiLine = clip(`${apiFailure.apiMethod} ${apiFailure.apiUrl}`, API_FIELD_LIMITS.apiLine) || '（未观测到接口地址）';
+  const statusText = apiFailure.httpStatus === null ? '未获得 HTTP 响应' : `HTTP ${apiFailure.httpStatus}`;
+  return [
+    `失败租户：${clip(apiFailure.tenantId, API_FIELD_LIMITS.tenantId) || 'unknown'}`,
+    `失败接口：${apiLine}`,
+    `响应代码：${statusText}`,
+    `响应实体：${clip(apiFailure.apiResponseExcerpt, API_FIELD_LIMITS.excerpt) || '（响应体为空）'}`,
+  ];
+}
+
 /**
  * 构造确定性的值守异常通知文案（设计 8.1 示例形态）。
- * 所有字段必填且已脱敏；内容超长时显式报错，禁止悄悄截断影响判断。
+ * 必填字段缺失时显式报错，禁止用占位值兜底；接口四要素块按字段上限截断（见 API_FIELD_LIMITS），
+ * 其余字段超长仍显式报错——它们全部来自本地模板且有契约长度约束，超长只可能是代码缺陷。
  */
 export function buildIncidentNotificationText(input: IncidentNotificationInput): string {
   const hotelName = requireNonEmpty(input.hotelName, 'hotelName');
@@ -68,6 +104,7 @@ export function buildIncidentNotificationText(input: IncidentNotificationInput):
     '【SmartLink 值守提醒】',
     `${hotelName} 的${channelName}订单 ${orderNo} 暂未完成搬单。`,
     ...summaryLines,
+    ...(input.apiFailure ? buildApiFailureLines(input.apiFailure) : []),
     `请人工处理：${manualAction}`,
     `处理记录：${traceRef}`,
   ];

@@ -301,6 +301,26 @@ export interface DutyPageObservation {
 /** 值守任务失败时外部副作用（中台入单/渠道页面提交）的确定性状态（设计 7.1 sideEffectState） */
 export type IncidentSideEffectState = 'not_started' | 'confirmed' | 'unknown';
 
+/**
+ * 值守渠道接口失败时的接口诊断上下文（可缺省：非接口类失败不携带）。
+ *
+ * 在接口调用处一次采齐，随失败事件透传到异常通知与诊断输入。
+ * 取值口径（2026-11-25 决策）：手机号、姓名等订单信息**明文保留**，便于用户直接核对；
+ * 但只保留截断的摘录而非完整报文——通知有长度上限，完整现场按订单号查任务日志。
+ */
+export interface ApiFailureContext {
+  /** 失败租户标识（平台登录态 tenantId，如 INTEG）；读不到时为 unknown */
+  tenantId: string;
+  /** 接口地址：去掉 query 与 fragment（会话/追踪参数对定位无价值且是撑爆文案的主因） */
+  apiUrl: string;
+  /** 请求方法，如 GET / POST；未观测到时为 UNKNOWN */
+  apiMethod: string;
+  /** HTTP 状态码；未拿到 HTTP 响应（超时/请求未发出）时为 null */
+  httpStatus: number | null;
+  /** 响应实体摘录（明文、压平空白、超长截断）；读取失败/为空时为对应的占位说明 */
+  apiResponseExcerpt: string;
+}
+
 /** 值守任务失败后捕获的异常事件（设计 7.1） */
 export interface ExceptionIncident {
   /** 处理记录编号，形如 AG-20261103-a1b2c3 */
@@ -321,6 +341,8 @@ export interface ExceptionIncident {
   sideEffectState: IncidentSideEffectState;
   occurredAt: string;
   observation: DutyPageObservation | null;
+  /** 接口调用失败时的接口诊断上下文；非接口类失败为 null */
+  apiFailure: ApiFailureContext | null;
 }
 
 export type ExceptionCategory =

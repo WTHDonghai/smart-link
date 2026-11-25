@@ -1,5 +1,6 @@
 import type { Page, Response } from 'playwright';
 import { updateVisualTrackerStatus, visualClickLocator } from '@/src/crawler/visualTracker';
+import { logSensitiveApiFallback } from '../../apiFailureContext';
 import {
   MeituanDutyErrorCode,
   DutyExecutionError,
@@ -56,40 +57,71 @@ export class MeituanDetailInspector {
       sensitive: null,
     };
 
+    /**
+     * 敏感信息接口（姓名/电话）响应处理：成功则累积明文，失败则就地记录降级现场。
+     *
+     * 降级不阻断搬单、不告警（2026-11-25 决策，口径同抖音 get_secret_num）；
+     * 响应体为 null 表示读取失败，与「成功读到空响应体」严格区分。
+     */
+    const captureSensitiveResponse = async (res: {
+      url: () => string; status: () => number; text: () => Promise<string>;
+    }): Promise<void> => {
+      const url = res.url();
+      const httpStatus = res.status();
+      const text = await res.text().catch(() => null);
+      const fallback = (reason: string, message: string, body: string | null): void => {
+        logSensitiveApiFallback({ channelId: 'MEITUAN', reason, message, orderNo: otaOrderId, apiUrl: url, apiMethod: 'GET', httpStatus, body });
+      };
+
+      if (httpStatus !== 200) {
+        fallback('http_error', `敏感信息接口 HTTP ${httpStatus}，未取得客人姓名/电话`, text);
+        return;
+      }
+      if (text === null) {
+        fallback('body_read_failed', '敏感信息接口 HTTP 200 响应体读取失败', null);
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        fallback('invalid_json', `敏感信息接口响应非合法 JSON: ${error instanceof Error ? error.message : String(error)}`, text);
+        return;
+      }
+
+      const sensitive = parseMeituanSensitiveResponse(parsed);
+      if (!sensitive) {
+        fallback('empty_sensitive_payload', '敏感信息接口响应未携带有效客人姓名/电话（接口字段变更或数据为空）', text);
+        return;
+      }
+      // 多住客多次解密响应逐一累积，保留首次解密顺序
+      const prevNames = capturedRef.sensitive?.guestNames ?? [];
+      capturedRef.sensitive = {
+        guestNames: [...new Set([...prevNames, ...sensitive.guestNames])],
+        guestMobile: sensitive.guestMobile || capturedRef.sensitive?.guestMobile,
+      };
+    };
+
     const onResponse = async (res: { url: () => string; status: () => number; text: () => Promise<string> }) => {
       try {
         const url = res.url();
-        if (res.status() === 200) {
-          if (isMeituanDetailUrl(url, otaOrderId)) {
-            const text = await res.text().catch(() => '');
-            if (text) {
-              try {
-                const parsed = JSON.parse(text);
-                const payloadOrderId = String(parsed?.data?.orderId || '').trim();
-                if (!payloadOrderId || payloadOrderId === otaOrderId.trim()) {
-                  capturedRef.rawDetail = parsed;
-                }
-              } catch {
-                // 忽略非合法 JSON
+        // 敏感信息接口（姓名/电话）先于状态码判断处理：非 200 的解密响应同样是需要记录的失败现场
+        if (isMeituanSensitiveUrl(url)) {
+          await captureSensitiveResponse(res);
+          return;
+        }
+        if (res.status() === 200 && isMeituanDetailUrl(url, otaOrderId)) {
+          const text = await res.text().catch(() => null);
+          if (text) {
+            try {
+              const parsed = JSON.parse(text);
+              const payloadOrderId = String(parsed?.data?.orderId || '').trim();
+              if (!payloadOrderId || payloadOrderId === otaOrderId.trim()) {
+                capturedRef.rawDetail = parsed;
               }
-            }
-          } else if (isMeituanSensitiveUrl(url)) {
-            const text = await res.text().catch(() => '');
-            if (text) {
-              try {
-                const parsed = JSON.parse(text);
-                const sensitive = parseMeituanSensitiveResponse(parsed);
-                if (sensitive) {
-                  // 多住客多次解密响应逐一累积，保留首次解密顺序
-                  const prevNames = capturedRef.sensitive?.guestNames ?? [];
-                  capturedRef.sensitive = {
-                    guestNames: [...new Set([...prevNames, ...sensitive.guestNames])],
-                    guestMobile: sensitive.guestMobile || capturedRef.sensitive?.guestMobile,
-                  };
-                }
-              } catch {
-                // 忽略非合法 JSON
-              }
+            } catch {
+              // 忽略非合法 JSON（详情接口的失败由主流程的 detailResponsePromise 超时路径统一处理）
             }
           }
         }
