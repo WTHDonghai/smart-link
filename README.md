@@ -62,12 +62,58 @@ npm run build:package
 # 构建 Windows x64 目录包（安装形态检查）
 npm run desktop:pack:win
 
-# 构建 Windows x64 NSIS 发布包
+# 构建 Windows x64 NSIS 发布包（成功后自动上传到 OSS）
 npm run desktop:dist:win
+
+# 单独补传 release/desktop/ 下已有的发布产物
+npm run release:upload
 ```
 
 安装包与更新元数据输出到 `release/desktop/`。打包版应用启动时立即检查更新，运行中每小时检查一次。侧边栏无更新时只显示版本号；发现新版本后显示更新入口并展示下载进度；安装前会先停止值守任务并关闭浏览器会话，再通过 NSIS 安装器重启。未签名的本地产物不能视为正式 Windows 升级验收结果。
 打包版版本发现走文旅中台平台更新描述符接口，并通过注册工位身份携带 `stationId` 与当前版本；接口返回的 HTTPS 版本目录必须包含配套 `latest.yml`。构建只使用 `https://updates.invalid/` 生成元数据，真实更新地址由平台描述符在运行时提供。
+
+### 发布产物上传
+
+`desktop:dist:win` 打包成功后自动把更新三件套（`latest.yml`、NSIS 安装包、`.blockmap`）上传到对象存储，对象键为 `app/release/win32/x64/{version}/{文件名}`，与平台既有发布包的存放路径一致（例：`app/release/win32/x64/2.0.5/Smart Link Auto-Setup-2.0.5-x64.exe`）；`desktop:pack:win`（`--dir` 自检包）不上传。上传失败会让整条命令以非零退出——安装包已生成但更新源未就绪，不算发布完成；修复后用 `npm run release:upload` 补传，无需重新打包。
+
+| 环境变量 | 必填 | 说明 |
+| :--- | :--- | :--- |
+| `SMARTLINK_RELEASE_ACCESS_TOKEN` | 是 | 平台 accessToken（桌面端登录后可取，短时效），仅用于调用文件服务取预签名地址 |
+| `SMARTLINK_PLATFORM_BASE_URL` | 否 | 平台网关地址；缺省取 `.env.production` |
+
+发布凭证优先级：命令行参数 > 环境变量 > 项目 env 文件。`desktop:dist:win` 在 CI 上通过环境变量指定目标环境时必须生效，因此不能用 `vite-node` 执行上传脚本（它会把项目 env 文件写回 `process.env` 覆盖宿主变量）；上传脚本经 esbuild 打成单文件后由 Node 直接运行。
+
+上传后需向平台登记该版本才算发布完成：`POST /toolkit/admin/toolbox/apps/smart-link/versions`（Apifox 492210278「发布应用版本」，`App-Auth` 鉴权），入参 `{ version, platform: "windows", objectKey, sha512, fileSize, updateType: "NSIS", releaseNotes, rolloutMode: "GLOBAL" }`——`sha512` / `fileSize` 直接取自 `latest.yml`，**不含下载目录参数**，平台按 `objectKey` 推导 `downloadDirectory` 并在查询接口下发。一发布，所有开启自动更新的客户端即收到推送。可用开发员管理端（`admin-web`）或平台后台执行。
+
+历史版本目录必须保留：客户端差分下载按「新版本号 → 旧版本号」字符串替换推导旧版本目录，删除旧目录会使差分下载退化为全量下载。上传只新增对象，不删除任何对象。`SMARTLINK_SKIP_RELEASE_UPLOAD=1` 可跳过上传，仅打包。
+
+### 日志采集与回传（大模型能力测试）
+
+打包版的 Agent 功能（产品自动映射、值守异常诊断）开关在 `.env.production` 中随包发布，密钥（baseUrl / apiKey / model）仍由平台「租户 AI 配置接口」加密下发，远端 `enabled=false` 时不调用模型。日志有两条落盘路径（一条权威源 + 一条取证副本）：
+
+| 路径 | 位置 | 内容 |
+| :--- | :--- | :--- |
+| 渲染进程 IndexedDB | `%APPDATA%\Smart Link Auto\`（`userData` 目录） | 全链路系统日志；系统日志页可查询、导出，每日 02:00 自动上传 OSS（`smart-link/{tenantId}/{yyyyMMdd}/`），保留 7 天 |
+| 主进程日志文件 | `%APPDATA%\Smart Link Auto\logs\main.log` | 主进程产生的全部日志（配置加载、模型调用、通知发送）；独立于渲染进程，窗口关闭或渲染进程崩溃时仍有记录；单文件 20 MB 自动滚动为 `main.log.1`。**它是取证副本而非数据源**：不进系统日志页、不参与导出 / 上传 / 7 天保留，界面可见日志以 IndexedDB 为准（`AGENTS.md` §1.3） |
+
+导出与上传的日志行均包含 `event` 与 `meta` 字段，Agent 追踪事件以 `[AGENT_MODEL_STARTED]` 等事件名标识，`meta.agent` 内含 `traceId` / `runId` / `sequence` 与完整 payload：`model` 类事件携带 `request`（发给模型的完整消息列表）与 `response`（模型原始回复），敏感信息按 `sensitiveTextMask` 统一脱敏，单字段超过 8 KB 截断并标注原始长度。
+
+客户机回传时请同时提供：① 系统日志页「上传日志」后的 OSS 对象键（或「导出」的本地文件）；② `logs/main.log`；③ 复现问题的时间段与订单号。
+
+### 开发员管理端（admin-web）
+
+`admin-web/` 是一个独立的纯前端 SPA（Vite + React 19 + Tailwind v4），供开发员在本机运行，与 Electron 渲染层解耦构建：
+
+| 页面 | 能力 | 登录 |
+| :--- | :--- | :--- |
+| 版本管理 | 拖入 `release/desktop/` 三件套，解析 `latest.yml` 校验版本后经平台预签名直传 OSS；发布到平台（`POST /toolkit/admin/toolbox/apps/smart-link/versions`，二次确认，不可逆）；查询平台已登记的最新版本 | 需要（OAuth device code，token 只存 sessionStorage） |
+| 日志分析 | 拖入客户机回收的 `.log`，浏览器内解析；按 Agent run 回放模型完整输入/输出；token 用量、耗时分位、失败率、按提示词版本对比 | 不需要（纯本地，不上传） |
+
+```bash
+cd admin-web && npm install && npm run dev   # http://127.0.0.1:3100
+```
+
+安装包下载、从 OSS 拉取日志两项**当前未做**——平台 OSS 尚未开放文件下载 / list。详见 `docs/architecture/admin-web-design.md` §6。
 
 ---
 

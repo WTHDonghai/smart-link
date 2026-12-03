@@ -8,6 +8,7 @@ import {
   DEFAULT_MAPPING_CONCURRENCY,
 } from '../../src/agent/productMappingWorkflow';
 import { AgentTraceEmitter } from '../../src/agent/agentTraceEmitter';
+import * as productMappingInstructions from '../../src/agent/prompts/productMappingInstructions';
 import { agentTraceLedger } from '../../src/agent/agentTraceLedger';
 import { logger } from '../../src/services/logger';
 import {
@@ -232,6 +233,36 @@ describe('runProductMappingWorkflow 正常执行', () => {
       'AGENT_VALIDATION_COMPLETED',
       'AGENT_RUN_COMPLETED',
     ]);
+
+    // 模型完整输入随「调用开始」事件落日志：可逐字复现 system 指令与本批产品/候选
+    const modelStarted = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_STARTED');
+    const startedMeta = modelStarted?.[1]?.meta?.agent as {
+      payload?: {
+        batchIndex?: number;
+        promptVersion?: string;
+        request?: { model: string; timeoutMs: number; messages: Array<{ role: string; content: string }> };
+      };
+    } | undefined;
+    expect(startedMeta?.payload?.batchIndex).toBe(0);
+    expect(startedMeta?.payload?.promptVersion).toBe('product-mapping-v2');
+    expect(startedMeta?.payload?.request?.model).toBe('test-model');
+    expect(startedMeta?.payload?.request?.timeoutMs).toBe(5000);
+    expect(startedMeta?.payload?.request?.messages).toHaveLength(2);
+    expect(startedMeta?.payload?.request?.messages[0].role).toBe('system');
+    const userContent = startedMeta?.payload?.request?.messages[1].content ?? '';
+    const userPayload = JSON.parse(userContent.split('\n').slice(1).join('\n')) as { products: unknown[] };
+    expect(userPayload.products).toHaveLength(2);
+
+    // 模型原始回复随「返回」事件落日志
+    const modelCompleted = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_COMPLETED');
+    const completedMeta = modelCompleted?.[1]?.meta?.agent as {
+      payload?: { batchIndex?: number; response?: { model: string; durationMs: number; content: string; usage: unknown } };
+    } | undefined;
+    expect(completedMeta?.payload?.batchIndex).toBe(0);
+    expect(completedMeta?.payload?.response?.model).toBe('test-model');
+    expect(completedMeta?.payload?.response?.durationMs).toBe(5);
+    expect(completedMeta?.payload?.response?.usage).toEqual({ promptTokens: 100, completionTokens: 20 });
+    expect(JSON.parse(completedMeta?.payload?.response?.content ?? 'null')).toEqual(buildValidModelResponse(2));
   });
 
   it('并发默认上限为 2，多批次逐批调用模型', async () => {
@@ -300,6 +331,54 @@ describe('runProductMappingWorkflow 批次失败不掩盖', () => {
     expect(outcome.result.failedProducts).toHaveLength(20);
     expect(outcome.result.failedProducts[0].reason).toContain('模型调用失败: 模型服务返回 HTTP 503');
     expect(outcome.result.outcome).toBe('completed');
+
+    // 模型失败事件携带结构化错误证据（码 / HTTP 状态 / 消息）
+    const modelFailed = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_FAILED');
+    const failedMeta = modelFailed?.[1]?.meta?.agent as {
+      payload?: { batchIndex?: number; error?: { code: string; httpStatus: number | null; message: string } };
+    } | undefined;
+    expect(failedMeta?.payload?.batchIndex).toBe(0);
+    expect(failedMeta?.payload?.error).toEqual({
+      code: 'UNKNOWN',
+      httpStatus: null,
+      message: '模型服务返回 HTTP 503',
+    });
+  });
+
+  it('提示词构造抛错的批次只失败本批，其余批次继续，run 不整体拒绝', async () => {
+    const modelCall = vi.fn(async () => buildModelResult(buildValidModelResponse(1)));
+    const snapshot = buildSnapshot(2);
+    const emitter = new AgentTraceEmitter({ traceId: 't', runId: 'r' });
+    // 第一批的提示词构造注入一次抛错；快照本身保持契约合法，不靠伪造残缺产品驱动分支
+    const promptSpy = vi
+      .spyOn(productMappingInstructions, 'buildProductMappingMessages')
+      .mockImplementationOnce(() => {
+        throw new TypeError('prompt boom');
+      });
+
+    try {
+      const outcome = await runProductMappingWorkflow(snapshot, {
+        emitter,
+        endpoint: { baseUrl: 'https://g/v1', apiKey: 'k' },
+        model: 'test-model',
+        timeoutMs: 5000,
+        batchSize: 1,
+        modelCall,
+      });
+
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) return;
+      expect(outcome.result.outcome).toBe('completed');
+      expect(outcome.result.counts.failed).toBe(1);
+      expect(outcome.result.failedProducts).toEqual([
+        { productKey: buildProductKey('goods-0', 'real-0'), reason: '映射提示词构造失败: prompt boom' },
+      ]);
+      // 第二批不受影响：模型被调用一次且映射成功
+      expect(modelCall).toHaveBeenCalledTimes(1);
+      expect(outcome.result.counts.mapped).toBe(1);
+    } finally {
+      promptSpy.mockRestore();
+    }
   });
 
   it('输出校验失败的批次按契约违规原因失败', async () => {
@@ -313,6 +392,20 @@ describe('runProductMappingWorkflow 批次失败不掩盖', () => {
     if (!outcome.ok) return;
     expect(outcome.result.counts.failed).toBe(2);
     expect(outcome.result.failedProducts[0].reason).toContain('候选外编码: FORGED');
+
+    // 校验失败事件保留模型原文与违规原因：离线可核对是哪条契约没被遵守
+    const validationFailed = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_VALIDATION_FAILED');
+    const failedMeta = validationFailed?.[1]?.meta?.agent as {
+      payload?: {
+        batchIndex?: number;
+        error?: { code: string; message: string };
+        response?: { content: string };
+      };
+    } | undefined;
+    expect(failedMeta?.payload?.batchIndex).toBe(0);
+    expect(failedMeta?.payload?.error?.code).toBe('OUTPUT_CONTRACT_VIOLATION');
+    expect(failedMeta?.payload?.error?.message).toContain('候选外编码: FORGED');
+    expect(JSON.parse(failedMeta?.payload?.response?.content ?? 'null')).toEqual(invalidResponse);
   });
 });
 

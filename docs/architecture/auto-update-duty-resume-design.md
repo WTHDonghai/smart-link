@@ -248,7 +248,7 @@ async function resumeDutyFromPersistedState() {
 
 ### 3.3 本地设置开关（已实施，P3 的客户端侧变体）
 
-> 实施落位（2026-11-18）：`electron/updateSettingsStore.ts`（`${userData}/update-settings.json`，版本号校验 + 0o600，损坏按默认值 `autoInstallEnabled: true` 处理）；服务选项改为 `readAutoInstallEnabled()` 动态读取器，`evaluateAutoInstall` 每次决策时调用，设置界面实时生效；IPC `app-update:get-settings` / `app-update:set-auto-install`；渲染层 `UpdateSettingsModal`（侧边栏版本区齿轮入口，展开/收起态均有），单一「自动更新」开关，无冗余说明文案。
+> 实施落位（2026-11-18）：`electron/updateSettingsStore.ts`（`${userData}/update-settings.json`，版本号校验 + 0o600，损坏按默认值 `autoInstallEnabled: true` 处理）；服务选项改为 `readAutoInstallEnabled()` 动态读取器，`evaluateAutoInstall` 每次决策时调用，设置界面实时生效；IPC `app-update:get-settings` / `app-update:set-auto-install`；渲染层 `UpdateSettingsModal`（侧边栏版本区齿轮入口，展开/收起态均有），单一「自动更新」开关，无冗余说明文案（2026-12-01 起同一弹窗并入「AI 能力」「异常通知」两个 Agent 开关，见 `agent-ai-config-delivery.md` §4.2「用户本地设置」；自动更新开关本身仍只有一个）。
 > 与平台下发 P3 的关系：不互斥，将来可共存取 AND（任一方关闭即不自动装）；本地开关提供现场级控制，平台下发提供远程灰度与紧急刹车能力。
 
 | 期 | 内容 | 量级 |

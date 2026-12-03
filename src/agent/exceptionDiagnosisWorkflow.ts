@@ -31,6 +31,11 @@ import {
 } from './agentModelClient';
 import { AgentTraceEmitter } from './agentTraceEmitter';
 import {
+  buildModelErrorTrace,
+  buildModelRequestTrace,
+  buildModelResponseTrace,
+} from './agentModelTrace';
+import {
   buildExceptionDiagnosisMessages,
   EXCEPTION_DIAGNOSIS_PROMPT_VERSION,
 } from './prompts/exceptionDiagnosisInstructions';
@@ -325,24 +330,35 @@ export async function runExceptionDiagnosis(
   });
 
   let conclusion: DiagnosisConclusion;
-  emitter.emit({
-    kind: 'model',
-    phase: 'started',
-    summary: '诊断模型调用开始',
-    payload: { promptVersion: EXCEPTION_DIAGNOSIS_PROMPT_VERSION },
-  });
   try {
+    // 消息构造与 started 事件都在降级 try 内：incident/snapshot 含不可序列化值时，
+    // 仍要退回确定性模板并发出告警，而不是让整次运行逃逸到顶层 catch（无告警、无审计、无去重记录）
+    const diagnosisMessages = buildExceptionDiagnosisMessages(incident);
+    emitter.emit({
+      kind: 'model',
+      phase: 'started',
+      summary: '诊断模型调用开始',
+      // 完整请求随事件落日志：客户机回传后可逐字复现模型输入（提示词版本 + 当次证据）
+      payload: {
+        promptVersion: EXCEPTION_DIAGNOSIS_PROMPT_VERSION,
+        request: buildModelRequestTrace({
+          model: options.model ?? '',
+          messages: diagnosisMessages,
+          timeoutMs: options.timeoutMs,
+        }),
+      },
+    });
     const modelResult = await modelCall({
       // 配置缺失路径由 modelCall 守卫抛错接管（确定性模板告警），占位模型名不进入任何日志或请求
       model: options.model ?? '',
-      messages: buildExceptionDiagnosisMessages(incident),
+      messages: diagnosisMessages,
       timeoutMs: options.timeoutMs,
     });
     emitter.emit({
       kind: 'model',
       phase: 'completed',
       summary: `诊断模型返回（${modelResult.durationMs}ms）`,
-      payload: { model: modelResult.model, usage: modelResult.usage },
+      payload: { response: buildModelResponseTrace(modelResult) },
     });
 
     const validated = validateDiagnosisModelResponse(modelResult.parsedJson, incident.incidentId);
@@ -355,6 +371,8 @@ export async function runExceptionDiagnosis(
         phase: 'failed',
         level: 'WARN',
         summary: `诊断输出契约违规，退回确定性模板: ${validated.reason}`,
+        // 契约违规时完整保留模型原文，供离线分析是哪条规则没被遵守
+        payload: { response: buildModelResponseTrace(modelResult) },
       });
       conclusion = buildDeterministicConclusion(incident);
     }
@@ -365,6 +383,7 @@ export async function runExceptionDiagnosis(
       phase: 'failed',
       level: 'WARN',
       summary: `诊断模型不可用，退回确定性模板: ${reason}`,
+      payload: { error: buildModelErrorTrace(error) },
     });
     conclusion = buildDeterministicConclusion(incident);
   }

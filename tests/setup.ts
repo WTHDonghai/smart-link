@@ -30,6 +30,8 @@ const desktopHost: HostBridgeApi = {
   agent: {
     confirmLogPersisted: () => Promise.reject(new Error('测试未预期确认 Agent 日志提交')),
     getCapabilities: () => Promise.reject(new Error('测试未预期查询 Agent 能力')),
+    getSettings: () => Promise.reject(new Error('测试未预期查询 Agent 本地设置')),
+    updateSettings: () => Promise.reject(new Error('测试未预期调整 Agent 本地设置')),
     startProductMapping: () => Promise.reject(new Error('测试未预期启动产品映射')),
     cancelProductMappingRun: () => Promise.reject(new Error('测试未预期取消产品映射')),
     onProductMappingProgress: () => () => undefined,

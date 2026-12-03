@@ -2,6 +2,11 @@ import { requestPlatformApi } from './platformApi';
 import { logger } from './logger';
 import { judgeEnvelope, unwrapEnvelopeData } from '../utils/platformEnvelope';
 import { LOG_UPLOAD_MODULE } from '../utils/logUploadPath';
+import {
+  FILE_UPLOAD_SERVICE_PREFIX,
+  parsePresignedUploadDescriptor,
+  type PresignedUploadDescriptor,
+} from './fileUploadApi';
 
 /**
  * 日志文件上传服务：预签名 URL 直传对象存储
@@ -9,77 +14,28 @@ import { LOG_UPLOAD_MODULE } from '../utils/logUploadPath';
  * 1. GET /file/upload/sign?module={module}&path={objectKey} 获取预签名上传地址
  * 2. 携带签名 query 直接 PUT 文件体
  *
- * 预签名字段契约（string 型字段全部做强类型收敛，缺失即抛错）：
- *   - url：预签名上传地址（含签名 query）
- *   - method：可选，默认 PUT
- *   - headers：可选，直传时须携带的请求头（如 Content-Type）
+ * 预签名解析与直传协议见 fileUploadApi；本模块负责渲染进程侧的登录态鉴权与结构化遥测。
  */
 
-export interface PresignedUploadDescriptor {
-  url: string;
-  method: string;
-  headers: Record<string, string>;
-}
-
-function text(value: unknown): string {
-  return value == null ? '' : String(value).trim();
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
+export { parsePresignedUploadDescriptor, type PresignedUploadDescriptor };
+export { FILE_UPLOAD_SERVICE_PREFIX };
 
 /** 解包 R 结构 { code, success, data, msg }，失败即抛错（Fail-Fast，不静默兜底） */
 function unwrapPlatformEnvelope(response: unknown, action: string): unknown {
-  const envelope = asRecord(response);
-  if (!envelope) {
+  if (typeof response !== 'object' || response === null || Array.isArray(response)) {
     throw new Error(`日志上传${action}响应格式异常：非对象结构`);
   }
-  const verdict = judgeEnvelope(envelope);
+  const verdict = judgeEnvelope(response);
   if (verdict.failed) {
     // success 显式 false 时按服务端裁决呈现，code 异常时才带 code 前缀
     const detail =
       verdict.reason === 'code' ? `code=${verdict.code} ${verdict.message}`.trim() : verdict.message || '未知业务错误';
     throw new Error(`日志上传${action}失败：${detail}`);
   }
-  return unwrapEnvelopeData(envelope);
-}
-
-/** 从 data 中解析预签名描述符；url 缺失即抛错 */
-export function parsePresignedUploadDescriptor(data: unknown): PresignedUploadDescriptor {
-  const source = asRecord(data);
-  if (!source) {
-    throw new Error('日志上传预签名响应缺少 data 对象');
-  }
-
-  // 兼容 url 字段的多种命名（url / uploadUrl / presignedUrl / host）
-  const url = text(source.url) || text(source.uploadUrl) || text(source.presignedUrl) || text(source.host);
-  if (!url) {
-    throw new Error('日志上传预签名响应缺少 url 字段，无法直传');
-  }
-
-  const method = text(source.method).toUpperCase() || 'PUT';
-
-  const headers: Record<string, string> = {};
-  const rawHeaders = asRecord(source.headers);
-  if (rawHeaders) {
-    for (const [key, value] of Object.entries(rawHeaders)) {
-      const headerValue = text(value);
-      if (headerValue) {
-        headers[key] = headerValue;
-      }
-    }
-  }
-
-  return { url, method, headers };
+  return unwrapEnvelopeData(response);
 }
 
 /** 调平台文件服务获取对象键的预签名上传地址 */
-/** 文件服务所属微服务路由前缀（网关路径：/configuration/file/upload/sign） */
-export const FILE_UPLOAD_SERVICE_PREFIX = 'configuration';
-
 export async function fetchLogUploadPresign(objectKey: string): Promise<PresignedUploadDescriptor> {
   const normalizedKey = objectKey.replace(/^\/+/, '');
   if (!normalizedKey) {

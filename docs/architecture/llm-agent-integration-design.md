@@ -748,7 +748,7 @@ Main AgentTraceEmitter
   -> SmartLink_LogDB.logs
 ```
 
-禁止新增 Agent JSONL、SQLite、localStorage 或另一套 IndexedDB 来保存执行日志；也不另建持久化截图目录来旁路记录动作。
+禁止新增 Agent JSONL、SQLite、localStorage 或另一套 IndexedDB 来保存执行日志；也不另建持久化截图目录来旁路记录动作。唯一例外是 `electron/mainProcessLogFile.ts` 的 `logs/main.log`：它是 `publishMainLog` 的只写取证副本而非 Agent 专属日志，存在理由是渲染进程未就绪 / 崩溃时主进程 Agent 事件（配置加载、模型调用）只有 50 条内存缓冲；它不是数据源、不参与 UI / 导出 / 保留策略，约束见 `AGENTS.md` §1.3 第 4 条。Agent 事件经 `publishMainLog` 自然进入该文件，**不需要也不允许** Agent 模块单独写它。
 
 首期不默认接 LangSmith、Langfuse 或供应商 Trace dashboard。选定浏览器框架的事件/history 经本项目链路持久化，原始请求和响应必须脱敏。关闭 Browser Use 产品遥测与可选文件保存；若以后采用 AI SDK 6.0.307，使用 `experimental_telemetry` 显式设置 `isEnabled: false`；v7 参数与默认值已经变化，不能混用。[S2][S4][S9][S10]
 
@@ -834,7 +834,7 @@ Main AgentTraceEmitter
 - 如需保存截图，使用同一 logs store 中的脱敏、压缩证据事件，并由相同中间件落库。UI 通过受控图像解码展示，不注入 HTML。
 - 建议初始上限：单张截图 100 KiB、单事件 256 KiB、单 run 5 MiB。超出时降低裁剪范围或分批；不可悄悄截断影响判断的证据后继续动作。
 - 产品大批次拆为多个 run，以 batch trace 关联，防止一个酒店撑爆 IPC 或 IndexedDB。
-- 首期沿用 7 天日志保留。支持显式脱敏导出，但导出文件不是自动日志存储路径。
+- 首期沿用 7 天日志保留。支持显式脱敏导出，但导出文件不是自动日志存储路径。`logs/main.log`（§9.4）不受 7 天策略约束，改以单文件 20 MB 滚动、只保留一代限制体积；它承载的是完整 `SystemLogEntry`（含 `meta.agent` 的模型请求 / 响应），因此 Agent 事件写入日志前的脱敏与 §9.8 上文要求同等适用于它。
 - 保留/清理以完整 trace 为单位设计：运行中的 trace 不清理，历史 trace 以结束时间进入清理，避免只剩半条链路；如果长时间无终态，按 interrupted 规则收敛后清理。
 - 用户主动清空日志时，先取消活动 Agent 并说明将删除的处理记录，避免删除活动工具意图后继续动作。
 - IndexedDB 不是不可篡改的合规审计系统，设备丢失、存储清理、突然断电都存在限制；如要求跨设备永久审计，需要另行调整项目数据源治理。

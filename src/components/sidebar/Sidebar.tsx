@@ -288,8 +288,8 @@ export const Sidebar: React.FC = () => {
               type="button"
               onClick={() => setUpdateSettingsOpen(true)}
               className="w-8 h-8 rounded-lg hover:bg-[#eff4ff] text-[#737686] hover:text-[#004ac6] flex items-center justify-center cursor-pointer transition-colors"
-              aria-label="更新设置"
-              title="更新设置"
+              aria-label="设置"
+              title="设置"
             >
               <Settings2 className="w-4 h-4" />
             </button>
@@ -352,8 +352,8 @@ export const Sidebar: React.FC = () => {
                   type="button"
                   onClick={() => setUpdateSettingsOpen(true)}
                   className="w-6 h-6 rounded-md hover:bg-[#eff4ff] text-[#737686] hover:text-[#004ac6] flex items-center justify-center cursor-pointer transition-colors"
-                  aria-label="更新设置"
-                  title="更新设置"
+                  aria-label="设置"
+                  title="设置"
                 >
                   <Settings2 className="w-3.5 h-3.5" />
                 </button>

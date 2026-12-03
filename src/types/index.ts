@@ -234,18 +234,13 @@ export interface GuardianOrder {
   crawlerDurationMs: number;
 }
 
-export type LogLevel = 'PLAYWRIGHT' | 'INFO' | 'WARN' | 'ERROR' | 'SUCCESS';
+/** 日志级别的运行时取值表；LogLevel 由它推导，解析方（admin-web logParser）直接复用，不再手抄 */
+export const LOG_LEVELS = ['PLAYWRIGHT', 'INFO', 'WARN', 'ERROR', 'SUCCESS'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
 
-export type LogModule =
-  | 'AUTH'
-  | 'ORDER'
-  | 'HOTEL'
-  | 'PRODUCT'
-  | 'CHANNEL'
-  | 'PLAYWRIGHT'
-  | 'DUTY_TASK'
-  | 'SYSTEM'
-  | 'API';
+/** 日志模块的运行时取值表；LogModule 由它推导 */
+export const LOG_MODULES = ['AUTH', 'ORDER', 'HOTEL', 'PRODUCT', 'CHANNEL', 'PLAYWRIGHT', 'DUTY_TASK', 'SYSTEM', 'API'] as const;
+export type LogModule = (typeof LOG_MODULES)[number];
 
 export type LogEventType =
   // 平台认证
@@ -301,14 +296,17 @@ export type LogEventType =
   | 'SYS_NETWORK_ONLINE'
   | 'SYS_NETWORK_OFFLINE';
 
-export type TaskActionStage =
-  | 'claim'
-  | 'collect-order'
-  | 'execute'
-  | 'result'
-  | 'report'
-  | 'order-import-submit'
-  | 'downstream-create';
+/** 任务动作阶段的运行时取值表；TaskActionStage 由它推导 */
+export const TASK_ACTION_STAGES = [
+  'claim',
+  'collect-order',
+  'execute',
+  'result',
+  'report',
+  'order-import-submit',
+  'downstream-create',
+] as const;
+export type TaskActionStage = (typeof TASK_ACTION_STAGES)[number];
 
 export interface SystemLogEntry {
   id: string;

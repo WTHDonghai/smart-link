@@ -7,6 +7,8 @@ import {
   fetchAgentAiConfig,
   parseAgentAiConfigPayload,
 } from '@/src/services/agentAiConfigApi';
+import { logger } from '@/src/services/logger';
+import type { SystemLogEntry } from '@/src/types';
 import {
   constants,
   createCipheriv,
@@ -232,6 +234,92 @@ describe('fetchAgentAiConfig 加密链路', () => {
       code: 'AI_CONFIG_NOT_FOUND',
       httpStatus: 404,
     });
+  });
+
+  it('HTTP 200 但业务失败时记录 API_REQUEST_FAILED，与渲染进程接口日志同契约', async () => {
+    const entries: SystemLogEntry[] = [];
+    const unsubscribe = logger.subscribe((entry) => entries.push(entry));
+    try {
+      const keyPair = createServerKeyPair();
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith(AGENT_AI_PUBLIC_KEY_PATH)) {
+          return jsonResponse(200, {
+            code: 200,
+            success: true,
+            data: { keyId: 'default', algorithm: 'RSA-OAEP-256', publicKey: keyPair.publicKeyBase64 },
+          });
+        }
+        // 网关业务码塞进 200：这是线上「AI_CONFIG_NOT_FOUND」告警的真实形态
+        return jsonResponse(200, { code: 404, success: false, msg: 'AI_CONFIG_NOT_FOUND' });
+      }) as typeof fetch;
+
+      await expect(fetchAgentAiConfig({ ...BASE_DEPS, fetchImpl })).rejects.toMatchObject({
+        code: 'AI_CONFIG_NOT_FOUND',
+        httpStatus: 200,
+      });
+
+      const failed = entries.filter((e) => e.event === 'API_REQUEST_FAILED');
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).toMatchObject({
+        module: 'API',
+        apiMethod: 'POST',
+        apiUrl: AGENT_AI_CONFIG_PATH,
+        httpStatus: 200,
+        level: 'ERROR',
+      });
+      // 公钥步骤成功，也必须留下接口日志
+      expect(entries.filter((e) => e.event === 'API_REQUEST_SUCCESS')).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('接口日志对加密载荷脱敏：密文、公钥本体不落日志，只留长度指纹', async () => {
+    const entries: SystemLogEntry[] = [];
+    const unsubscribe = logger.subscribe((entry) => entries.push(entry));
+    try {
+      const keyPair = createServerKeyPair();
+      let encryptedKeySeen = '';
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith(AGENT_AI_PUBLIC_KEY_PATH)) {
+          return jsonResponse(200, {
+            code: 200,
+            success: true,
+            data: { keyId: 'default', algorithm: 'RSA-OAEP-256', publicKey: keyPair.publicKeyBase64 },
+          });
+        }
+        const request = JSON.parse(String(init?.body)) as { keyId: string; encryptedKey: string };
+        encryptedKeySeen = request.encryptedKey;
+        const aesKey = decryptRequestAesKey(keyPair, request.encryptedKey);
+        const encrypted = encryptPayloadForClient(aesKey, {
+          baseUrl: 'https://datapulse.example.com',
+          apiKey: 'sk-tenant-secret',
+        });
+        // 服务端在 envelope 层夹带未声明的敏感字段：客户端必须按允许清单拒绝落日志
+        return jsonResponse(200, {
+          code: 200,
+          success: true,
+          apiKey: 'sk-envelope-leak',
+          data: { ...encrypted, keyId: 'default' },
+        });
+      }) as typeof fetch;
+
+      await fetchAgentAiConfig({ ...BASE_DEPS, fetchImpl });
+
+      const serialized = JSON.stringify(entries);
+      expect(serialized).not.toContain(encryptedKeySeen);
+      expect(serialized).not.toContain(keyPair.publicKeyBase64);
+      // 允许清单之外的字段值不落日志，但键名保留以便排查协议结构
+      expect(serialized).not.toContain('sk-envelope-leak');
+      const successEntries = entries.filter((e) => e.event === 'API_REQUEST_SUCCESS');
+      expect(successEntries).toHaveLength(2);
+      const configResponse = successEntries[1].apiResponse as { apiKey: string; data: { keyId: string; iv: string } };
+      expect(configResponse.apiKey).toBe('<omitted>');
+      expect(configResponse.data.keyId).toBe('default');
+      expect(configResponse.data.iv).toMatch(/^<redacted len=\d+>$/);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('IV 长度非法时按协议错误拒绝，不尝试解密', async () => {

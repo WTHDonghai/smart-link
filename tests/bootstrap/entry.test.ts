@@ -58,6 +58,8 @@ describe('application entry host guard', () => {
       agent: {
         confirmLogPersisted: () => Promise.reject(new Error('not called')),
         getCapabilities: () => Promise.reject(new Error('not called')),
+        getSettings: () => Promise.reject(new Error('not called')),
+        updateSettings: () => Promise.reject(new Error('not called')),
         startProductMapping: () => Promise.reject(new Error('not called')),
         cancelProductMappingRun: () => Promise.reject(new Error('not called')),
         onProductMappingProgress: () => () => undefined,

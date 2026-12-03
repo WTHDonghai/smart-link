@@ -1,7 +1,7 @@
 {
   "name": "smart-link",
   "private": true,
-  "version": "2.1.6",
+  "version": "2.1.7",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -15,6 +15,7 @@
     "build:package": "npm run build && npm run build:electron && node scripts/verifyDesktopRuntimeDependencies.mjs",
     "desktop:pack:win": "npm run build:package && node scripts/packageDesktop.mjs --win --x64 --dir",
     "desktop:dist:win": "npm run build:package && node scripts/packageDesktop.mjs --win --x64",
+    "release:upload": "node scripts/runReleaseUploadCli.mjs",
     "clean": "rm -rf dist dist-electron",
     "// --- 3. 质量门禁与测试 ---": "",
     "lint": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit",

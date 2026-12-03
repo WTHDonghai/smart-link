@@ -126,7 +126,7 @@ Accept: */*
 
 | 字段 | 来源优先级 |
 | --- | --- |
-| 功能开关 | 本地环境变量开关 **AND** 远端 `enabled` |
+| 功能开关 | **用户本地设置 >** 本地环境变量开关，再 **AND** 远端 `enabled` |
 | `baseUrl` | 只取远端（载荷解析已保证非空） |
 | `apiKey` | **只取远端**，环境变量不参与 |
 | `mappingModel` | `extras.mappingModel` > 远端 `model` > 环境变量缺省值 |
@@ -135,6 +135,8 @@ Accept: */*
 | `maxConcurrency` | 环境变量（远端载荷不含该项） |
 
 功能开启但合并后 `baseUrl` / `apiKey` / 对应任务模型缺失时立即报错，逐项列明缺失项，不回显密钥值。
+
+**用户本地设置**（2026-12-01 起实施）：客户端设置页可调整 `productMappingEnabled` / `exceptionRecoveryEnabled` / `notifyEnabled` 三个开关，持久化于主进程 `${userData}/agent-settings.json`（0o600，`electron/agentSettingsStore.ts`）。每项三态：未设置 = 沿用 `.env` 出厂默认；`true` / `false` = 用户显式选择。主进程经 `applyAgentUserSettings`（`src/config/agentSettingsOverlay.ts`）把用户设置盖到 `process.env` 之上合成 `EnvSource`，再喂给 `readAgentFeatureSwitches` / `readAgentNotificationConfig`——两个读取函数本身不感知用户设置存在。用户关掉的开关不会被打包固化的 `true` 盖回来。通知配置非法（遗留 webhook 键、超时值非整数）时 `agent:get-settings` 返回 `notifyError`，设置页显式展示原因，不静默按「关闭」呈现。
 
 ### 4.3 错误处理
 
@@ -150,7 +152,7 @@ Accept: */*
 ### 4.4 安全不变量
 
 - AES 密钥每次请求生成，作用域限于单次调用栈。
-- 日志只允许出现 `keyId`、`enabled`、错误码与安全摘要。
+- 日志只允许出现 `keyId`、`enabled`、错误码与安全摘要。实现为**允许清单**（`agentAiConfigApi.sanitizeForLog`）：envelope 层 `code / success / msg / error 类` 原样保留，加密材料 `encryptedKey / publicKey / iv / ciphertext` 只留长度指纹，容器字段 `data` 递归过滤，**其余字段值一律替换为 `<omitted>`**——服务端将来新增的任何字段默认不落日志。接口日志经 `publishMainLog` 同时落 IndexedDB 与 `logs/main.log`，因此该清单是两条路径共同的唯一防线。
 - 错误信息不回显响应体原文、`apiKey`、密文或 IV。
 - 解密后的配置仅保存在主进程模块内存，登出即清空。
 - Renderer 只通过既有 Agent IPC 使用能力，永远拿不到 `apiKey`。

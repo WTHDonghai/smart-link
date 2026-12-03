@@ -180,8 +180,35 @@ describe('runExceptionDiagnosis 主链路', () => {
     ]);
     // 诊断提示词版本随追踪事件留档（与产品映射对齐）
     const modelStarted = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_STARTED');
-    const agentMeta = modelStarted?.[1]?.meta?.agent as { payload?: { promptVersion?: string } } | undefined;
+    const agentMeta = modelStarted?.[1]?.meta?.agent as {
+      payload?: {
+        promptVersion?: string;
+        request?: { model: string; timeoutMs: number; messages: Array<{ role: string; content: string }> };
+      };
+    } | undefined;
     expect(agentMeta?.payload?.promptVersion).toBe('exception-diagnosis-v1');
+
+    // 模型完整输入随「调用开始」事件落日志：可逐字复现发给模型的 system 指令与当次证据
+    expect(agentMeta?.payload?.request?.model).toBe('test-diagnosis-model');
+    expect(agentMeta?.payload?.request?.timeoutMs).toBe(5000);
+    expect(agentMeta?.payload?.request?.messages).toHaveLength(2);
+    expect(agentMeta?.payload?.request?.messages[0].role).toBe('system');
+    expect(agentMeta?.payload?.request?.messages[1].role).toBe('user');
+    // user 消息即送模型的原始输入：必须包含当次异常的关键证据
+    const userContent = agentMeta?.payload?.request?.messages[1].content ?? '';
+    expect(userContent).toContain('ORD-1001');
+    expect(userContent).toContain('ORDER_DETAIL_FETCH_FAILED');
+    expect(userContent).toContain('系统公告');
+
+    // 模型原始回复随「返回」事件落日志：供离线核对 parsedJson 与原文一致
+    const modelCompleted = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_COMPLETED');
+    const completedMeta = modelCompleted?.[1]?.meta?.agent as {
+      payload?: { response?: { model: string; durationMs: number; content: string; usage: unknown } };
+    } | undefined;
+    expect(completedMeta?.payload?.response?.model).toBe('test-diagnosis-model');
+    expect(completedMeta?.payload?.response?.durationMs).toBe(4);
+    expect(completedMeta?.payload?.response?.usage).toEqual({ promptTokens: 50, completionTokens: 20 });
+    expect(JSON.parse(completedMeta?.payload?.response?.content ?? 'null')).toEqual(VALID_DIAGNOSIS);
   });
 
   it('模型不可用：退回确定性模板并照常通知，analysisUnavailable 如实标记', async () => {
@@ -205,6 +232,49 @@ describe('runExceptionDiagnosis 主链路', () => {
     expect(result.conclusion?.category).toBe('risk_verification');
     expect(result.conclusion?.manualAction).toContain('安全验证');
     expect(notifySend).toHaveBeenCalledTimes(1);
+
+    // 模型失败事件携带结构化错误证据（码 / HTTP 状态 / 消息），不只是一句散文
+    const modelFailed = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_FAILED');
+    const failedMeta = modelFailed?.[1]?.meta?.agent as {
+      payload?: { error?: { code: string; httpStatus: number | null; message: string } };
+    } | undefined;
+    expect(failedMeta?.payload?.error).toEqual({
+      code: 'UNKNOWN',
+      httpStatus: null,
+      message: '模型服务返回 HTTP 503',
+    });
+  });
+
+  it('诊断消息构造抛错（证据序列化失败）：同样退回确定性模板并照常通知，而不是让整次运行逃逸', async () => {
+    const modelCall = vi.fn(async () => buildModelResult(VALID_DIAGNOSIS));
+    const notifySend = vi.fn(
+      async (_config: AgentNotificationConfig, _text: string): Promise<NotificationSendResult> => ({
+        status: 'accepted',
+        detail: '企业微信机器人已受理',
+      })
+    );
+    // buildExceptionDiagnosisMessages 会 JSON.stringify 现场证据；buttons 原样进入 payload，
+    // 让它在序列化时抛错（模拟证据里混入不可序列化内容），确定性模板不序列化 buttons 所以仍可降级
+    const buttons = ['我知道了'] as string[] & { toJSON: () => never };
+    buttons.toJSON = () => {
+      throw new TypeError('Do not know how to serialize');
+    };
+    const capture = buildCapture({
+      observePage: async () => ({
+        observedAt: '2026-11-03T10:00:00.000Z',
+        pageUrl: 'https://ota.example.com/orders',
+        visibleTextExcerpt: '页面可见文本',
+        dialogs: [{ frameUrl: 'https://ota.example.com/orders', role: 'dialog', title: '系统公告', bodyText: '今日凌晨系统升级', buttons }],
+      }),
+    });
+
+    const result = await runExceptionDiagnosis(capture, buildOptions({ modelCall, notifySend }));
+
+    expect(modelCall).not.toHaveBeenCalled();
+    expect(result.outcome).toBe('notified');
+    expect(result.conclusion?.analysisUnavailable).toBe(true);
+    expect(notifySend).toHaveBeenCalledTimes(1);
+    expect(trackSpy.mock.calls.some((call) => call[0] === 'AGENT_MODEL_FAILED')).toBe(true);
   });
 
   it('模型输出不符合契约：弃用模型结论退回模板', async () => {
@@ -216,6 +286,13 @@ describe('runExceptionDiagnosis 主链路', () => {
     expect(result.outcome).toBe('notified');
     expect(result.conclusion?.analysisUnavailable).toBe(true);
     expect(result.conclusion?.category).toBe('unknown');
+
+    // 契约违规时完整保留模型原文：离线可核对是哪条输出规则没被遵守
+    const modelFailed = trackSpy.mock.calls.find((call) => call[0] === 'AGENT_MODEL_FAILED');
+    const failedMeta = modelFailed?.[1]?.meta?.agent as {
+      payload?: { response?: { content: string } };
+    } | undefined;
+    expect(JSON.parse(failedMeta?.payload?.response?.content ?? 'null')).toEqual({ category: 'guess', summary: 'x' });
   });
 
   it('同窗口重复异常被抑制：不调用模型也不推送，但留下审计事件', async () => {

@@ -11,12 +11,17 @@
  * - AES 密钥每次请求重新生成，只存活于本次调用栈，绝不落盘、绝不写入日志；
  * - 解密后的 apiKey 仅交给主进程内存缓存，错误信息只包含错误码与安全摘要；
  * - 不做自动重试，唯一例外是文档要求的一次「公钥轮换后重取」。
+ *
+ * 接口日志：本模块在主进程运行，无法复用依赖渲染进程的 requestPlatformApi，
+ * 故按其契约直接记录同名结构化事件（API_REQUEST_SUCCESS/FAILED/ERROR），
+ * 其中 encryptedKey / publicKey / iv / ciphertext 只落长度指纹，允许清单之外的字段值一律不落日志。
  */
 
 import { constants, createDecipheriv, createPublicKey, publicEncrypt, randomBytes } from 'node:crypto';
 import { isRecord } from '@/src/utils/typeGuards';
 import { joinApiUrl } from '@/src/utils/url';
 import { describeErrorMessage } from '@/src/utils/errorCauses';
+import { logger } from '@/src/services/logger';
 
 export const AGENT_AI_PUBLIC_KEY_PATH = '/toolkit/toolbox/ai/crypto/public-key';
 export const AGENT_AI_CONFIG_PATH = '/toolkit/toolbox/ai/config';
@@ -161,6 +166,47 @@ function isSuccessEnvelope(response: JsonResponse): boolean {
   return true;
 }
 
+/**
+ * 允许进入日志的字段（设计文档 §4.4：日志只允许出现 keyId、enabled、错误码与安全摘要）。
+ * 采用允许清单而非屏蔽清单：服务端将来新增的任何字段默认不落日志，不必依赖客户端同步维护。
+ * - envelope 层：code / success / msg / error 类字段原样保留；
+ * - 加密材料（encryptedKey / publicKey / iv / ciphertext）：只保留长度指纹；
+ * - 容器字段（data）：递归进入，其内部同样按本清单过滤；
+ * - 其余字段一律替换为 `<omitted>` 占位（保留键名便于排查协议结构，不保留值）。
+ */
+const LOG_SAFE_FIELDS = new Set(['code', 'success', 'msg', 'message', 'error', 'error_description', 'errorCode', 'keyId', 'algorithm', 'alg']);
+const LOG_CRYPTO_MATERIAL_FIELDS = new Set(['encryptedKey', 'publicKey', 'iv', 'ciphertext']);
+const LOG_CONTAINER_FIELDS = new Set(['data']);
+
+function describeCryptoMaterial(value: unknown): string {
+  if (typeof value !== 'string') return `(${typeof value})`;
+  return `<redacted len=${value.length}>`;
+}
+
+/**
+ * 生成可写入日志的请求/响应快照。未知字段的值绝不落日志（键名保留）。
+ * 请求侧 body 只有 keyId + encryptedKey；响应侧 envelope 的 data 内含 iv/ciphertext，
+ * 二者均只保留长度指纹。
+ */
+function sanitizeForLog(value: unknown, depth = 0): unknown {
+  if (depth > 3) return '(truncated)';
+  if (Array.isArray(value)) return value.map((item) => sanitizeForLog(item, depth + 1));
+  if (!isRecord(value)) return value;
+  const result: Record<string, unknown> = {};
+  for (const [key, fieldValue] of Object.entries(value)) {
+    if (LOG_CONTAINER_FIELDS.has(key) && isRecord(fieldValue)) {
+      result[key] = sanitizeForLog(fieldValue, depth + 1);
+    } else if (LOG_SAFE_FIELDS.has(key)) {
+      result[key] = sanitizeForLog(fieldValue, depth + 1);
+    } else if (LOG_CRYPTO_MATERIAL_FIELDS.has(key)) {
+      result[key] = describeCryptoMaterial(fieldValue);
+    } else {
+      result[key] = '<omitted>';
+    }
+  }
+  return result;
+}
+
 function throwResponseError(response: JsonResponse, action: string): never {
   const code =
     findKnownErrorCode(response.payload) ?? statusFallbackCode(response.status);
@@ -192,6 +238,7 @@ async function requestJson(
     headers['Content-Type'] = 'application/json';
   }
 
+  const startTime = Date.now();
   let response: Response;
   try {
     response = await fetchImpl(joinApiUrl(deps.baseUrl, path), {
@@ -201,26 +248,65 @@ async function requestJson(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
-    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-      throw new AgentAiConfigError(
-        'TIMEOUT',
-        `请求 ${path} 超时（${timeoutMs}ms）`
-      );
-    }
-    throw new AgentAiConfigError('NETWORK', `请求 ${path} 网络异常: ${describeErrorMessage(error)}`);
+    const durationMs = Date.now() - startTime;
+    const isTimeout =
+      error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    const errorDetail = isTimeout
+      ? `请求 ${path} 超时（${timeoutMs}ms）`
+      : `请求 ${path} 网络异常: ${describeErrorMessage(error)}`;
+    logger.track('API_REQUEST_ERROR', {
+      module: 'API',
+      level: 'ERROR',
+      message: `[接口网络异常] [${method}] ${path}: ${errorDetail}`,
+      details: errorDetail,
+      durationMs,
+      apiUrl: path,
+      apiMethod: method,
+      apiParams: sanitizeForLog(body),
+      apiResponse: { error: errorDetail },
+    });
+    throw new AgentAiConfigError(isTimeout ? 'TIMEOUT' : 'NETWORK', errorDetail);
   }
 
   const text = await response.text().catch(() => '');
   let payload: unknown = null;
-  if (text.trim()) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = text;
-    }
+  try {
+    payload = text.trim() ? JSON.parse(text) : null;
+  } catch {
+    payload = text;
   }
 
-  return { status: response.status, ok: response.ok, payload };
+  const durationMs = Date.now() - startTime;
+  const result: JsonResponse = { status: response.status, ok: response.ok, payload };
+  if (isSuccessEnvelope(result)) {
+    logger.track('API_REQUEST_SUCCESS', {
+      module: 'API',
+      level: 'INFO',
+      message: `[接口调用] [${method}] ${path} (${response.status}) - ${durationMs}ms`,
+      durationMs,
+      apiUrl: path,
+      apiMethod: method,
+      apiParams: sanitizeForLog(body),
+      apiResponse: sanitizeForLog(payload),
+      httpStatus: response.status,
+    });
+  } else {
+    const serverMessage = extractServerMessage(payload);
+    logger.track('API_REQUEST_FAILED', {
+      module: 'API',
+      level: 'ERROR',
+      message: `[接口失败] [${method}] ${path} (${response.status}) - ${durationMs}ms`,
+      details: serverMessage || `HTTP ${response.status}`,
+      durationMs,
+      apiUrl: path,
+      apiMethod: method,
+      apiParams: sanitizeForLog(body),
+      apiResponse: sanitizeForLog(payload),
+      httpStatus: response.status,
+    });
+  }
+
+  return result;
 }
 
 /** 取当前生效的 RSA 公钥与 keyId。 */

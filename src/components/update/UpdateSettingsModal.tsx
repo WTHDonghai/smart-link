@@ -2,6 +2,8 @@ import React from 'react';
 import { Settings2 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import type { AppUpdateSettings } from '../../types/update';
+import type { AgentSettingKey, AgentSettingsSnapshot, AgentUserSettings } from '@/src/types/agent';
+import { describeErrorMessage } from '@/src/utils/errorCauses';
 
 interface UpdateSettingsModalProps {
   isOpen: boolean;
@@ -9,27 +11,59 @@ interface UpdateSettingsModalProps {
   onToast: (toast: { title: string; description?: string; type: 'success' | 'error' }) => void;
 }
 
+const Switch: React.FC<{ checked: boolean; disabled: boolean; onChange: (next: boolean) => void }> = ({
+  checked,
+  disabled,
+  onChange,
+}) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+      checked ? 'bg-[#004ac6]' : 'bg-[#c3c6d7]'
+    }`}
+  >
+    <span
+      className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+        checked ? 'left-[18px]' : 'left-0.5'
+      }`}
+    />
+  </button>
+);
+
 /**
- * 更新设置弹窗：自动安装开关。开关经主进程持久化，下一次安装决策立即生效。
+ * 设置弹窗：AI 能力 / 异常通知 / 自动更新 三个开关，经主进程持久化，即时生效。
+ * 用户设置 > .env 出厂默认，关掉的开关不会被打包固化的 true 盖回来。
  */
 export const UpdateSettingsModal: React.FC<UpdateSettingsModalProps> = ({ isOpen, onClose, onToast }) => {
   const [settings, setSettings] = React.useState<AppUpdateSettings | null>(null);
+  const [agent, setAgent] = React.useState<AgentSettingsSnapshot | null>(null);
   const [saving, setSaving] = React.useState(false);
 
   React.useEffect(() => {
     if (!isOpen) {
       return;
     }
-    const updateApi = window.host?.update;
-    if (!updateApi) {
-      return;
-    }
     let isActive = true;
-    void updateApi.getSettings().then((loaded) => {
-      if (isActive) {
-        setSettings(loaded);
-      }
-    });
+    const updateApi = window.host?.update;
+    if (updateApi) {
+      void updateApi.getSettings().then((loaded) => {
+        if (isActive) {
+          setSettings(loaded);
+        }
+      });
+    }
+    const agentApi = window.host?.agent;
+    if (agentApi) {
+      void agentApi.getSettings().then((loaded) => {
+        if (isActive) {
+          setAgent(loaded);
+        }
+      });
+    }
     return () => {
       isActive = false;
     };
@@ -56,6 +90,46 @@ export const UpdateSettingsModal: React.FC<UpdateSettingsModalProps> = ({ isOpen
           type: 'error',
         });
       }
+    } catch (error) {
+      onToast({ title: '保存设置失败', description: describeErrorMessage(error), type: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const applyAgentPatch = async (patch: Partial<AgentUserSettings>, title: string) => {
+    const agentApi = window.host?.agent;
+    if (!agentApi || saving) {
+      return;
+    }
+    setSaving(true);
+    try {
+      const result = await agentApi.updateSettings(patch);
+      if (result.success) {
+        setAgent((prev) =>
+          prev
+            ? {
+                ...prev,
+                settings: { ...prev.settings, ...patch },
+                effective: {
+                  ...prev.effective,
+                  ...Object.fromEntries(
+                    Object.entries(patch).map(([key, value]) => [
+                      key,
+                      value === undefined ? prev.defaults[key as AgentSettingKey] : value,
+                    ])
+                  ),
+                },
+              }
+            : prev
+        );
+        onToast({ title, type: 'success' });
+      } else {
+        onToast({ title: '保存设置失败', description: result.error, type: 'error' });
+      }
+    } catch (error) {
+      // IPC 拒绝（主进程 handler 抛错 / 桥接缺失）也要让用户看到，开关保持原状态
+      onToast({ title: '保存设置失败', description: describeErrorMessage(error), type: 'error' });
     } finally {
       setSaving(false);
     }
@@ -65,13 +139,15 @@ export const UpdateSettingsModal: React.FC<UpdateSettingsModalProps> = ({ isOpen
     return null;
   }
 
+  const aiEnabled = Boolean(agent?.effective.productMappingEnabled || agent?.effective.exceptionRecoveryEnabled);
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="sm"
       icon={<Settings2 className="w-4 h-4" />}
-      title="更新设置"
+      title="设置"
       footer={
         <button
           type="button"
@@ -82,25 +158,43 @@ export const UpdateSettingsModal: React.FC<UpdateSettingsModalProps> = ({ isOpen
         </button>
       }
     >
-      <label className="flex items-center justify-between gap-4 cursor-pointer select-none">
-        <span className="text-sm text-[#0b1c30]">自动更新</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={settings.autoInstallEnabled}
-          disabled={saving}
-          onClick={() => void handleToggle(!settings.autoInstallEnabled)}
-          className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
-            settings.autoInstallEnabled ? 'bg-[#004ac6]' : 'bg-[#c3c6d7]'
-          }`}
-        >
-          <span
-            className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
-              settings.autoInstallEnabled ? 'left-[18px]' : 'left-0.5'
-            }`}
+      <div className="space-y-4">
+        <label className="flex items-center justify-between gap-4 cursor-pointer select-none">
+          <span className="text-sm text-[#0b1c30]">AI 能力</span>
+          <Switch
+            checked={aiEnabled}
+            disabled={saving || !agent}
+            onChange={(next) =>
+              void applyAgentPatch(
+                { productMappingEnabled: next, exceptionRecoveryEnabled: next },
+                next ? '已开启 AI 能力' : '已关闭 AI 能力'
+              )
+            }
           />
-        </button>
-      </label>
+        </label>
+
+        <div className="space-y-1">
+          <label className="flex items-center justify-between gap-4 cursor-pointer select-none">
+            <span className="text-sm text-[#0b1c30]">异常通知</span>
+            <Switch
+              checked={Boolean(agent?.effective.notifyEnabled)}
+              disabled={saving || !agent}
+              onChange={(next) => void applyAgentPatch({ notifyEnabled: next }, next ? '已开启异常通知' : '已关闭异常通知')}
+            />
+          </label>
+          {/* 通知配置非法时显式说明：开关的「关」来自配置错误，不是用户关的 */}
+          {agent?.notifyError && (
+            <p role="alert" className="text-xs text-amber-800">
+              通知配置有误，异常通知当前不可用：{agent.notifyError}
+            </p>
+          )}
+        </div>
+
+        <label className="flex items-center justify-between gap-4 cursor-pointer select-none">
+          <span className="text-sm text-[#0b1c30]">自动更新</span>
+          <Switch checked={settings.autoInstallEnabled} disabled={saving} onChange={(next) => void handleToggle(next)} />
+        </label>
+      </div>
     </Modal>
   );
 };

@@ -47,7 +47,14 @@ import {
   loadUpdateSettings,
   saveUpdateSettings,
 } from './updateSettingsStore';
-import { isAgentLogPersistedAck, isProductMappingSnapshot } from '../src/types/agent';
+import {
+  AGENT_SETTING_KEYS,
+  loadAgentSettings,
+  saveAgentSettings,
+} from './agentSettingsStore';
+import { applyAgentUserSettings } from '../src/config/agentSettingsOverlay';
+import type { EnvSource } from '../src/config/agentEnvReader';
+import { isAgentLogPersistedAck, isProductMappingSnapshot, type AgentUserSettings } from '../src/types/agent';
 import { agentTraceLedger } from '../src/agent/agentTraceLedger';
 import { AgentTraceEmitter } from '../src/agent/agentTraceEmitter';
 import { runProductMappingWorkflow } from '../src/agent/productMappingWorkflow';
@@ -64,6 +71,7 @@ import {
   type IncidentCaptureInput,
 } from '../src/agent/exceptionDiagnosisWorkflow';
 import { MainLogPendingBuffer } from './mainLogPendingBuffer';
+import { MainProcessLogFile, buildMainLogBanner } from './mainProcessLogFile';
 import { describeErrorMessage } from '../src/utils/errorCauses';
 import { randomIdSuffix } from '../src/utils/randomIdSuffix';
 import type { AppUpdateState } from '../src/types/update';
@@ -81,8 +89,17 @@ const rendererAssetServerUrl = rendererServerConfig.url;
  */
 let mainLogBuffer = new MainLogPendingBuffer();
 let desktopUpdateService: DesktopUpdateService | null = null;
+/**
+ * 主进程日志文件（IndexedDB 之外的独立兜底）：渲染进程未就绪 / 崩溃 / 窗口关闭时，
+ * 主进程产生的 Agent 配置加载、模型调用等关键日志仍有落盘路径。
+ * 写失败只计数不抛错，绝不拖垮主进程。
+ */
+let mainProcessLogFile: MainProcessLogFile | null = null;
 
 function publishMainLog(entry: SystemLogEntry): void {
+  // 文件落盘先于 IPC：无论渲染进程是否存活，主进程日志都已写入磁盘
+  mainProcessLogFile?.write(entry);
+
   if (!mainLogBuffer.isDrained) {
     mainLogBuffer.publish(entry);
     return;
@@ -90,6 +107,33 @@ function publishMainLog(entry: SystemLogEntry): void {
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('host:log-entry', entry);
+  }
+}
+
+/**
+ * 启用主进程日志文件落盘（须在 app.whenReady 之后调用，依赖 userData 目录）。
+ * 初始化失败只记录到 stderr，不阻断应用启动。
+ */
+export function enableMainProcessLogFile(input: {
+  userDataDir: string;
+  version: string;
+  platform: string;
+  startupMode: string;
+}): MainProcessLogFile | null {
+  try {
+    const logDir = path.join(input.userDataDir, 'logs');
+    const logFile = new MainProcessLogFile({ logDir });
+    logFile.initialize(
+      buildMainLogBanner({
+        version: input.version,
+        platform: input.platform,
+        startupMode: input.startupMode,
+      })
+    );
+    return logFile;
+  } catch (error) {
+    console.error('[Smart-Link] 主进程日志文件初始化失败:', describeErrorMessage(error));
+    return null;
   }
 }
 
@@ -137,6 +181,16 @@ function hasUsablePlatformAccessToken(): boolean {
 }
 
 /**
+ * Agent 本地设置（AI 开关 / 钉钉通知开关）：启动时从 userData 读入内存，设置页调整后即时更新。
+ * 开关读取统一经 agentEnv() 合成环境变量源（用户设置 > .env 出厂默认），
+ * 不直接读 process.env——否则用户在设置页关掉的开关会被打包固化的 env 值盖回来。
+ */
+let agentUserSettings: AgentUserSettings = loadAgentSettings();
+function agentEnv() {
+  return applyAgentUserSettings(process.env, agentUserSettings);
+}
+
+/**
  * 后台拉取/刷新租户 AI 配置。
  * 只记录 keyId、enabled 与安全错误摘要，绝不记录 apiKey、AES 密钥或密文。
  * 同一失败摘要只告警一次（成功后重新武装），避免 30 秒级的 Token 同步反复刷屏；
@@ -148,7 +202,7 @@ function refreshRemoteAgentAiConfig(
   options: { force?: boolean } = {}
 ): void {
   // 两项功能开关均关闭时 Agent 不会发起任何模型请求，无需拉取租户密钥
-  const switches = readAgentFeatureSwitches();
+  const switches = readAgentFeatureSwitches(agentEnv());
   if (!switches.productMappingEnabled && !switches.exceptionRecoveryEnabled) return;
   if (!hasUsablePlatformAccessToken()) return;
 
@@ -174,7 +228,7 @@ function refreshRemoteAgentAiConfig(
 
 function registerAgentIpcHandlers(): void {
   ipcMain.handle('agent:get-capabilities', () => {
-    const switches = readAgentFeatureSwitches();
+    const switches = readAgentFeatureSwitches(agentEnv());
     const remoteSnapshot = remoteAgentAiConfigProvider.getSnapshot();
     // 远端 enabled=false 时 Agent 不得调用 AI，能力查询同步反映该状态
     const aiEnabled = remoteSnapshot ? remoteSnapshot.payload.enabled : true;
@@ -184,12 +238,56 @@ function registerAgentIpcHandlers(): void {
     };
   });
 
+  // Agent 本地设置：三态开关（未设置 = 沿用 .env 出厂默认）。返回当前生效值与出厂默认，
+  // 设置页据此显示「沿用默认」态；用户显式设置 > env，关掉的开关不会被打包固化的 true 盖回来。
+  ipcMain.handle('agent:get-settings', () => {
+    const switchesFrom = (env: EnvSource) => readAgentFeatureSwitches(env);
+    // 通知配置非法（遗留 webhook 键 / 超时值非整数）时 readAgentNotificationConfig 抛错。
+    // 不静默按「关闭」呈现——那会让用户误以为是自己关的；把原因透传给设置页显式展示
+    const notifyEnabledFrom = (env: EnvSource): { enabled: boolean; error: string | null } => {
+      try {
+        return { enabled: readAgentNotificationConfig(env).enabled, error: null };
+      } catch (error) {
+        return { enabled: false, error: describeErrorMessage(error) };
+      }
+    };
+    const notifyDefaults = notifyEnabledFrom(process.env);
+    const notifyEffective = notifyEnabledFrom(agentEnv());
+    return {
+      settings: agentUserSettings,
+      defaults: { ...switchesFrom(process.env), notifyEnabled: notifyDefaults.enabled },
+      effective: { ...switchesFrom(agentEnv()), notifyEnabled: notifyEffective.enabled },
+      notifyError: notifyEffective.error,
+    };
+  });
+  ipcMain.handle(
+    'agent:update-settings',
+    (_event, patch: Partial<AgentUserSettings>) => {
+      // 逐项收敛：只接受布尔，忽略未知键，不让渲染层传来的任意字段落盘
+      const next: AgentUserSettings = { ...agentUserSettings };
+      for (const key of AGENT_SETTING_KEYS) {
+        if (patch && typeof patch[key] === 'boolean') {
+          next[key] = patch[key];
+        }
+      }
+      const result = saveAgentSettings(next);
+      if (result.success) {
+        agentUserSettings = next;
+        logger.info('[Agent] 用户调整本地设置', {
+          module: 'SYSTEM',
+          details: `产品映射: ${next.productMappingEnabled ?? '默认'} | 异常诊断: ${next.exceptionRecoveryEnabled ?? '默认'} | 钉钉通知: ${next.notifyEnabled ?? '默认'}`,
+        });
+      }
+      return result;
+    }
+  );
+
   // P3 异常诊断旁路：功能开启时注册，未开启保持零开销。
   // 模型配置缺失/非法时不吞掉值班告警（设计 8.2 异常告警路径）：
   // 诊断退回确定性模板（analysisUnavailable 如实标记）并照常推送，配置错误同步 ERROR 留档。
   const dutyNotificationDeduplicator = new NotificationDeduplicator();
   dutyOrchestrationEngine.registerIncidentHandler((capture) => {
-    if (!readAgentFeatureSwitches().exceptionRecoveryEnabled) return;
+    if (!readAgentFeatureSwitches(agentEnv()).exceptionRecoveryEnabled) return;
 
     let modelConfig: ReturnType<typeof resolveAgentModelConfig> | null = null;
     let modelConfigError: string | null = null;
@@ -223,7 +321,7 @@ function registerAgentIpcHandlers(): void {
 
     let notificationConfig: AgentNotificationConfig;
     try {
-      notificationConfig = readAgentNotificationConfig();
+      notificationConfig = readAgentNotificationConfig(agentEnv());
     } catch (error) {
       // 通知配置非法：诊断照常落追踪，推送显式降级为跳过并报错，不中断诊断（设计 8.2）
       logger.error(`通知配置非法，本次诊断将跳过推送: ${describeErrorMessage(error)}`);
@@ -274,7 +372,7 @@ function registerAgentIpcHandlers(): void {
       logger.warn('产品自动映射启动被拒: 映射快照报文不符合契约');
       return { accepted: false, error: '映射快照报文不符合契约' };
     }
-    if (!readAgentFeatureSwitches().productMappingEnabled) {
+    if (!readAgentFeatureSwitches(agentEnv()).productMappingEnabled) {
       return { accepted: false, error: '产品自动映射功能未开启' };
     }
 
@@ -1145,6 +1243,14 @@ if (process.type === 'browser') {
   app.whenReady().then(async () => {
     // 注入应用数据持久化目录，防止在打包后的只读安装目录下引发 EACCES
     process.env[PROCESS_ENV_KEYS.userDataDir] = app.getPath('userData');
+
+    // 主进程日志文件落盘：尽早启用，让启动阶段的配置加载 / 值守恢复日志都有磁盘副本
+    mainProcessLogFile = enableMainProcessLogFile({
+      userDataDir: app.getPath('userData'),
+      version: app.getVersion(),
+      platform: process.platform,
+      startupMode: process.env[PROCESS_ENV_KEYS.startupMode] === 'built' ? 'built' : 'dev',
+    });
 
     // 初始化已持久化的文旅平台 Token 凭据至 Node 内存
     const restoredTokens = initNodePlatformTokens();

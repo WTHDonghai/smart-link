@@ -273,6 +273,34 @@ export interface AgentCapabilities {
   exceptionRecoveryEnabled: boolean;
 }
 
+/**
+ * 可由用户在设置页调整的 Agent 开关（主进程 userData 持久化，用户设置 > .env 出厂默认）。
+ * 每项三态：未设置（undefined）表示沿用环境变量；true / false 为用户显式选择。
+ */
+export interface AgentUserSettings {
+  /** 产品自动映射（AI）开关 */
+  productMappingEnabled?: boolean;
+  /** 异常自动恢复 / 诊断（AI）开关 */
+  exceptionRecoveryEnabled?: boolean;
+  /** 值守异常钉钉通知开关 */
+  notifyEnabled?: boolean;
+}
+
+/** `agent:get-settings` 的三个开关键 */
+export type AgentSettingKey = keyof AgentUserSettings;
+
+/** `agent:get-settings` 返回结构：用户显式设置 / 出厂默认 / 当前生效值 */
+export interface AgentSettingsSnapshot {
+  settings: AgentUserSettings;
+  defaults: Record<AgentSettingKey, boolean>;
+  effective: Record<AgentSettingKey, boolean>;
+  /**
+   * 通知配置非法时的原因（遗留 webhook 键 / 超时值非整数等）。非空表示 effective.notifyEnabled
+   * 的 false 来自配置错误而非用户选择，设置页须显式展示，不得静默按「关闭」呈现。
+   */
+  notifyError: string | null;
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // P3：异常诊断与通知契约（设计第 7、8 节）
 // ────────────────────────────────────────────────────────────────────────────

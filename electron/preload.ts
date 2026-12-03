@@ -19,6 +19,8 @@ import type {
   ProductMappingProgressEvent,
   ProductMappingSnapshot,
 } from '../src/types/agent';
+import type { AgentBridgeApi } from '../src/types/host';
+import type { AgentUserSettings } from '../src/types/agent';
 import type { AppUpdateState } from '../src/types/update';
 import { selectAppEnv } from '../src/types/env';
 
@@ -94,6 +96,12 @@ const agentApi: HostBridgeApi['agent'] = {
   },
   getCapabilities: (): Promise<AgentCapabilities> => {
     return ipcRenderer.invoke('agent:get-capabilities');
+  },
+  getSettings: (): ReturnType<AgentBridgeApi['getSettings']> => {
+    return ipcRenderer.invoke('agent:get-settings');
+  },
+  updateSettings: (patch: Partial<AgentUserSettings>): Promise<{ success: boolean; error?: string }> => {
+    return ipcRenderer.invoke('agent:update-settings', patch);
   },
   startProductMapping: (snapshot: ProductMappingSnapshot): Promise<{
     accepted: boolean;

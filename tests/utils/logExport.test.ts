@@ -75,4 +75,44 @@ describe('formatLogsForExport', () => {
   it('returns an empty string when there is nothing to export', () => {
     expect(formatLogsForExport([])).toBe('');
   });
+
+  it('renders the event name after the module tag and omits the tag when absent', () => {
+    expect(formatLogsForExport([createLog({ event: 'AGENT_MODEL_COMPLETED' })])).toContain(
+      '[INFO] [UNKNOWN] [AGENT_MODEL_COMPLETED] 基础日志'
+    );
+    expect(formatLogsForExport([createLog()])).not.toContain('[UNKNOWN] [');
+  });
+
+  it('appends meta as JSON so Agent trace envelopes survive export and upload', () => {
+    const text = formatLogsForExport([
+      createLog({
+        event: 'AGENT_MODEL_COMPLETED',
+        message: '诊断模型返回（1234ms）',
+        meta: {
+          agent: {
+            schemaVersion: 1,
+            traceId: 'incident-AG-1',
+            runId: 'diag-AG-1',
+            spanId: 'diag-AG-1-s2',
+            sequence: 2,
+            kind: 'model',
+            phase: 'completed',
+            occurredAt: '2026-12-01T02:00:00.000Z',
+            summary: '诊断模型返回（1234ms）',
+            requiresCommitAck: true,
+            payload: { model: 'qwen', usage: { promptTokens: 1200, completionTokens: 300 } },
+          },
+        },
+      }),
+    ]);
+
+    expect(text).toContain('| meta: {"agent":{');
+    expect(text).toContain('"traceId":"incident-AG-1"');
+    expect(text).toContain('"runId":"diag-AG-1"');
+    expect(text).toContain('"promptTokens":1200');
+  });
+
+  it('keeps the line stable for entries without meta', () => {
+    expect(formatLogsForExport([createLog({ event: 'INFO' })])).not.toContain('| meta:');
+  });
 });

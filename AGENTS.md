@@ -40,11 +40,21 @@
    - Electron IPC 缺失时，业务网关必须立即失败；严禁增加本地 HTTP fallback 或伪造成功结果。
 
 2. **唯一日志数据源 (Single Source of Truth for Logs)**：
-   - 日志持久化的唯一数据源是 Electron 渲染进程的 IndexedDB（库名 `SmartLink_LogDB`）。**严禁**再引入文件、localStorage 或第二套 IndexedDB 作为日志存储。
+   - 日志持久化的唯一**权威**数据源是 Electron 渲染进程的 IndexedDB（库名 `SmartLink_LogDB`）。**严禁**再引入 localStorage 或第二套 IndexedDB 作为日志存储；**严禁**新增除 `electron/mainProcessLogFile.ts` 之外的任何文件日志 sink（该文件是下文第 4 条规定的唯一例外）。
    - 所有进入 Redux 日志流的条目（本地埋点、主进程 IPC 推送、值守状态轮询补发、业务 slice 直接投递）必须且只能经由 `src/store/logPersistenceMiddleware.ts` 落库。**严禁**绕过它单独写库，否则会出现「界面可见但重启即丢失」的日志。
    - 落库必须以 `entry.id` 幂等。同一条日志可能同时经 IPC 推送与轮询补发到达，重复投递必须收敛为一次写入；`LoggerService.persist` 的幂等账本与 IndexedDB 以 `id` 为主键的 `put` 共同保证这一点。
 
 3. **新增采集点的前置校验**：新增任何日志采集点前，先确认它是否已经进入 Redux 日志流。已在流内的不要再手工落库；不在流内的，必须让它经 `addLog` / `addLogs` 进入。
+
+4. **主进程日志文件（`logs/main.log`）是取证副本，不是数据源**：
+   - **存在理由**：打包版（尤其 Windows）主进程 stdout 无人接收；渲染进程未就绪、崩溃或窗口关闭时，主进程日志只有 50 条内存缓冲。Agent 配置加载、模型调用等关键信息全部产生于主进程，必须有一条不依赖渲染进程的落盘路径供客户机回传取证。
+   - **唯一定位**：它是 `publishMainLog` 的**只写镜像**，只服务于「客户机回传 → admin-web 解析」这一条取证链路。它**不是**系统日志页的数据源，**不**参与导出、上传 OSS、保留策略或任何 UI 查询；界面可见的日志永远以 IndexedDB 为准。
+   - **约束**：
+     - 只能由 `electron/mainProcessLogFile.ts` 实现，只能挂在 `publishMainLog` 入口，**严禁**其他模块直接写该文件或在 `userData` 下另建日志目录。
+     - 行格式复用 `formatLogsForExport`，与导出同口径；任何进入 `SystemLogEntry` 的字段都会落盘，因此**写入日志前脱敏**是唯一防线（参考 `agentAiConfigApi.sanitizeForLog` 的允许清单）。
+     - 单文件 20 MB 滚动、只保留一代（`.1`），写失败只计数不抛错，绝不拖垮主进程。
+     - 同一事件会同时出现在 `main.log` 与 IndexedDB 导出中，任何跨源统计**必须**按 `entry.id` 去重（`admin-web/src/lib/agentStats.ts` 为先例）。
+     - 新增或修改日志 sink 属架构级变更，必须同步修订本节与 `docs/architecture/electron-runtime-architecture.md` §3.1。
 
 ---
 
@@ -338,6 +348,7 @@
 - [ ] **运行宿主与单一数据源**：
   - 该改动是否仍然只在 Electron 宿主下成立？是否引入了 Chrome / Electron 双数据源的分叉？
   - 新增的日志是否都经 `logPersistenceMiddleware` 落库？落库是否以 `entry.id` 幂等？
+  - 是否新增了 `mainProcessLogFile.ts` 之外的文件日志 sink？写入主进程日志的内容是否已完成脱敏（它会落盘到 `logs/main.log`）？
 - [ ] **终端去技术暴露与体验纯粹性**：
   - 是否彻底消除了面向普通用户的底层网关 URL 输入框、端口与底层参数展示区？
   - 是否杜绝了开发环境标识（如 `.env` / `dev` / `prod`）与底层协议技术代号的界面暴露？

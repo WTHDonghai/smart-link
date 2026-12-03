@@ -23,8 +23,14 @@ import {
   type AgentModelEndpoint,
   type ModelCallInput,
   type ModelCallResult,
+  type ModelChatMessage,
 } from './agentModelClient';
 import { AgentTraceEmitter } from './agentTraceEmitter';
+import {
+  buildModelErrorTrace,
+  buildModelRequestTrace,
+  buildModelResponseTrace,
+} from './agentModelTrace';
 import {
   buildProductMappingMessages,
   buildProductRef,
@@ -222,6 +228,23 @@ export async function runProductMappingWorkflow(
 
       const batchLabel = `批次 ${batchIndex + 1}/${batches.length}`;
       const refs = batch.map((_, i) => buildProductRef(i));
+      // 完整请求随「调用开始」事件落日志：客户机回传后可逐字复现每批模型输入。
+      // 消息构造与 started 事件在 try 内：一个批次的快照坏掉只失败本批，不让整个 Promise.all 拒绝
+      let messages: ModelChatMessage[];
+      try {
+        messages = buildProductMappingMessages({
+          products: batch.map((product, i) => ({ ref: refs[i], product })),
+          roomTypes: snapshot.roomTypes,
+          rateCodes: snapshot.rateCodes,
+          reservationTypes: snapshot.reservationTypes,
+          referenceMappings: snapshot.referenceMappings ?? [],
+        });
+      } catch (error) {
+        const reason = describeErrorMessage(error);
+        failBatch(batch, `映射提示词构造失败: ${reason}`);
+        emitProgress({ phase: 'batch-failed', processedProducts: processed, error: `${batchLabel} 提示词构造失败: ${reason}` });
+        continue;
+      }
 
       try {
         await options.emitter.emitCritical({
@@ -233,6 +256,7 @@ export async function runProductMappingWorkflow(
             productCount: batch.length,
             promptVersion: PRODUCT_MAPPING_PROMPT_VERSION,
             model: options.model,
+            request: buildModelRequestTrace({ model: options.model, messages, timeoutMs: options.timeoutMs }),
           },
         });
       } catch (error) {
@@ -245,13 +269,6 @@ export async function runProductMappingWorkflow(
 
       let modelResult: ModelCallResult;
       try {
-        const messages = buildProductMappingMessages({
-          products: batch.map((product, i) => ({ ref: refs[i], product })),
-          roomTypes: snapshot.roomTypes,
-          rateCodes: snapshot.rateCodes,
-          reservationTypes: snapshot.reservationTypes,
-          referenceMappings: snapshot.referenceMappings ?? [],
-        });
         modelResult = await modelCall({
           model: options.model,
           messages,
@@ -272,7 +289,7 @@ export async function runProductMappingWorkflow(
           phase: 'failed',
           level: 'ERROR',
           summary: `${batchLabel} 模型调用失败: ${reason}`,
-          payload: { batchIndex },
+          payload: { batchIndex, error: buildModelErrorTrace(error) },
         });
         continue;
       }
@@ -284,9 +301,7 @@ export async function runProductMappingWorkflow(
           summary: `${batchLabel} 模型返回（${modelResult.durationMs}ms）`,
           payload: {
             batchIndex,
-            model: modelResult.model,
-            durationMs: modelResult.durationMs,
-            usage: modelResult.usage,
+            response: buildModelResponseTrace(modelResult),
           },
         });
       } catch (error) {
@@ -313,7 +328,12 @@ export async function runProductMappingWorkflow(
           phase: 'failed',
           level: 'WARN',
           summary: `${batchLabel} 输出校验失败: ${validation.reason}`,
-          payload: { batchIndex },
+          // 校验失败时完整保留模型原文，供离线分析是哪条契约没被遵守
+          payload: {
+            batchIndex,
+            error: { code: 'OUTPUT_CONTRACT_VIOLATION', httpStatus: null, message: validation.reason },
+            response: buildModelResponseTrace(modelResult),
+          },
         });
         continue;
       }

@@ -10,6 +10,7 @@
  */
 
 import { isRecord } from '@/src/utils/typeGuards';
+import { clipForTrace, MODEL_TRACE_INVALID_OUTPUT_CHAR_LIMIT } from './agentModelTrace';
 
 export type ModelChatRole = 'system' | 'user';
 
@@ -161,9 +162,10 @@ export async function callChatCompletion(
   try {
     parsedJson = JSON.parse(message.content);
   } catch {
+    // 完整原文（截断上限内）进入错误消息：客户机回传后可直接看到模型到底回了什么
     throw new AgentModelClientError(
       'PROTOCOL',
-      `模型输出不是合法 JSON: ${message.content.slice(0, 120)}`
+      `模型输出不是合法 JSON: ${clipForTrace(message.content, MODEL_TRACE_INVALID_OUTPUT_CHAR_LIMIT)}`
     );
   }
 

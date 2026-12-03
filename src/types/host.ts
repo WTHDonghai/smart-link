@@ -13,6 +13,7 @@ import type {
   SystemLogEntry,
 } from './index';
 import type { AppUpdateBridgeApi } from './update';
+import type { AgentUserSettings, AgentSettingsSnapshot } from './agent';
 import type {
   HotelCrawlRequest,
   HotelCrawlResult,
@@ -66,6 +67,16 @@ export interface AgentBridgeApi {
 
   /** 查询 Agent 能力开关（仅布尔，不携带任何模型配置与密钥） */
   getCapabilities(): Promise<AgentCapabilities>;
+
+  /**
+   * 读取 Agent 本地设置（AI 开关 / 钉钉通知开关）。
+   * settings 为用户显式设置（三态，undefined = 沿用默认）；defaults 为 .env 出厂默认；effective 为当前生效值；
+   * notifyError 非空表示通知配置非法，开关的 false 不是用户选择。
+   */
+  getSettings(): Promise<AgentSettingsSnapshot>;
+
+  /** 调整 Agent 本地设置（局部更新，只接受布尔项），持久化后即时生效 */
+  updateSettings(patch: Partial<AgentUserSettings>): Promise<{ success: boolean; error?: string }>;
 
   /**
    * 启动一次产品自动映射 run（快照由渲染层采集后构建，主进程结构校验 + 业务校验后执行）。
