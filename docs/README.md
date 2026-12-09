@@ -30,6 +30,17 @@
   - **订单操作状态矩阵**：`FAILED`（编辑/导入/删除）、`SUCCESS`（取消）、`PENDING` / `IMPORTING` / `CANCEL`（禁用）状态机规则。
   - **关键数据与报文契约**：实际状态上报 (`POST /toolbox/actual-state/report`) 与任务回执 (`PUT /toolbox/tasks/:id/result`) 强契约定义。
 
+### 3a. 订单值守 · 产品采集映射 · 备注模板 技术说明
+- **文档路径**：[`architecture/duty-product-mapping-remark-template-tech-notes.md`](architecture/duty-product-mapping-remark-template-tech-notes.md)
+- **文档状态**：技术说明，以 `main` @ `3122cb0`（v2.1.7）代码为准核对
+- **核心内容**：
+  - **订单值守全流程**：启动检查 → 执行器与工位心跳 → 认领循环 → 单任务处理（前置校验、四种执行路径、下游派发、回执）→ 弹窗处置与异常诊断 → 停止与自恢复，附错误码速查、时序参数与中台接口一览。
+  - **产品采集映射**：接口拦截采集、与平台映射合并、大模型智能匹配的输入/校验/代码评级/草稿回填规则与规模上限。
+  - **备注模板**：模板语法、协议 Schema 与变量来源、入单时的渲染与回退。
+  - **现状说明（非功能承诺）**：风控命中不自动置 `DEGRADED`、`manualVerificationRequired` 未被置位、「管理协议字段」不进入入单链路、抖音订单号在列表采集与详情清洗两处规则不同，均已在代码中核对，详见文档 §2.9.2、§2.9.1、§4.5。
+  - **依据范围**：两份文档只描述本仓库（客户端）行为。中台一侧的行为（任务是否重派、巡检派发周期、如何依据产品映射落 PMS 等）不在本仓库内：技术说明标注「中台侧，未核实」，会议简版写作「由中台决定」/「未核实」。
+- **会议用简版**：[`architecture/duty-product-mapping-remark-template-briefing.md`](architecture/duty-product-mapping-remark-template-briefing.md)——面向非开发读者的功能说明，不含错误码、时序参数与代码路径；§9 列出 4 项待决策的现状问题（风控后面板状态、人工验证提示、协议字段入口定位、抖音订单号规则）。
+
 ### 4. 美团订单采集、详情抓取与确认号回填技术方案
 - **文档路径**：[`docs/architecture/meituan-order-collection-trust-plan.md`](../docs/architecture/meituan-order-collection-trust-plan.md)
 - **文档状态**：生产级架构基线（v2.2.0 已全面实施并完成子模块解耦重构）
