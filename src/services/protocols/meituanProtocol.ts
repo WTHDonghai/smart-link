@@ -776,6 +776,18 @@ export function cleanMeituanOrder(
   if (data.goodsId == null && data.roomId != null) {
     data.goodsId = data.roomId;
   }
+  // 权威结算金额：以 orderBasePriceModel.floorPrice.price (结算底价对象) 的 price 字段为准
+  // 顶层 data.floorPrice / totalFee 属冗余副本，与底价对象不一致时一律以对象的 price 字段为准
+  const basePriceModel = data.orderBasePriceModel;
+  if (basePriceModel && typeof basePriceModel === 'object') {
+    const floorPriceModel = (basePriceModel as Record<string, unknown>).floorPrice;
+    if (floorPriceModel && typeof floorPriceModel === 'object') {
+      const authoritativePrice = (floorPriceModel as Record<string, unknown>).price;
+      if (authoritativePrice != null && Number.isFinite(Number(authoritativePrice))) {
+        data.floorPrice = Number(authoritativePrice);
+      }
+    }
+  }
   if (data.floorPrice == null) {
     if (data.totalFee != null) {
       data.floorPrice = data.totalFee;

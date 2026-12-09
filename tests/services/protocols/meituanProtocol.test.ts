@@ -284,6 +284,84 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
       ]);
     });
 
+    it('结算金额应以 orderBasePriceModel.floorPrice.price 为权威来源，覆盖顶层冗余副本', () => {
+      const conflictingPayload = {
+        data: {
+          orderId: 'MT-FLOORPRICE-AUTH-1',
+          goodsId: 'GOODS-FP-1',
+          ratePlanName: '美团会员特惠',
+          paymentType: 0,
+          roomName: '豪华大床房',
+          checkInDateString: '2026-09-29 00:00:00',
+          checkOutDateString: '2026-09-30 00:00:00',
+          floorPrice: 41272, // 顶层冗余副本与底价对象不一致
+          price: 46900,
+          orderBasePriceModel: {
+            floorPrice: {
+              originalPrice: 41272,
+              originalPriceLocal: 0,
+              price: 29540, // 权威结算底价
+              priceDesc: '',
+              priceLocal: 0,
+              showOriginalPrice: true,
+            },
+          },
+          priceInfo: [
+            { dateString: '2026-09-29 00:00:00', floorPrice: 29540, price: 46900 },
+          ],
+        },
+      };
+
+      const channelOrder = cleanMeituanOrder(conflictingPayload);
+      const vars = channelOrder.getTemplateVariables();
+      expect(vars['floorPrice']).toBe('295.40');
+      expect(vars['结算底价']).toBe('295.40');
+
+      const unified = channelOrder.toUnifiedOrder('');
+      expect(unified.booking.totalPrice).toBe(295.4);
+      expect(unified.booking.floorPrice).toBe(295.4);
+      expect(unified.booking.pricing).toEqual([
+        { date: '2026-09-29', price: 295.4 },
+      ]);
+    });
+
+    it('顶层 floorPrice 缺失时应从 orderBasePriceModel.floorPrice.price 补齐，优先于 totalFee/price', () => {
+      const missingTopLevelPayload = {
+        data: {
+          orderId: 'MT-FLOORPRICE-FILL-1',
+          goodsId: 'GOODS-FP-2',
+          ratePlanName: '美团会员特惠',
+          paymentType: 0,
+          roomName: '豪华大床房',
+          checkInDateString: '2026-09-15 00:00:00',
+          checkOutDateString: '2026-09-16 00:00:00',
+          totalFee: 26555, // 不得优先于底价对象
+          price: 26555,
+          orderBasePriceModel: {
+            floorPrice: {
+              originalPrice: 23900,
+              originalPriceLocal: 0,
+              price: 23900,
+              priceDesc: '',
+              priceLocal: 0,
+              showOriginalPrice: false,
+            },
+          },
+        },
+      };
+
+      const channelOrder = cleanMeituanOrder(missingTopLevelPayload);
+      const vars = channelOrder.getTemplateVariables();
+      expect(vars['floorPrice']).toBe('239.00');
+
+      const unified = channelOrder.toUnifiedOrder('');
+      expect(unified.booking.totalPrice).toBe(239);
+      expect(unified.booking.floorPrice).toBe(239);
+      expect(unified.booking.pricing).toEqual([
+        { date: '2026-09-15', price: 239 },
+      ]);
+    });
+
     it('should keep only the first priceInfo row per date for multi-room duplicate daily details', () => {
       const multiRoomPayload = {
         data: {
