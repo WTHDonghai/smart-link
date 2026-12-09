@@ -658,7 +658,11 @@ stateDiagram-v2
 
 > **接入路径已收敛（2026-11-23，唯一通道 apollo-push；首期 webhook 群机器人通道已移除）：**
 >
-> 经平台网关调 apollo-push 手工发送接口（`POST /notification/message-sends`，见《手工发送通知接口调用说明》），客户端为 `src/services/messageSendApi.ts`，分发逻辑在 `src/services/notificationApi.ts` 的 `sendAgentNotification`。钉钉渠道 + 单变量文本模板（模板 `msgContent` 配 `${content}`，通知全文经该变量传入）；模板 ID、来源（system/customer）为必填环境变量，接收人（钉钉 userId）可选——不配置时发送缺省 receivers，服务端回落模板配置的接收人（2026-11-24 服务端改版；无地址/密钥类配置——登录态复用桌面端会话）。服务端只承诺受理（任务投递到消息队列），无同步送达回执。
+> 经平台网关调 apollo-push 发送接口（`POST /notification/message/send`，**2026-12-08 统一收敛**），客户端为 `src/services/messageSendApi.ts`，分发逻辑在 `src/services/notificationApi.ts` 的 `sendAgentNotification`。
+>    - **发送接口变更**：首期用的手工发送接口 `/message-sends` 已移除——它在生产网关 bridgex 上未部署，客户正式版 2.1.7 的通知全部 404。`/message/send` 同样要带 `notification` 模块前缀；该接口线上发布前请求字段集未经实测（按接口文档示例的最小集 `messageTemplateId + source + variables`），发布后若返回参数校验错误，按实测补字段。
+>    - **模板不写死**（2026-12-08 起）：模板 ID 与来源不再是配置项。dev 与 bridgex 的模板 ID 各不相同，写死必然在其中一个环境失效。每次发送前经 `GET /notification/customer/message/templates/list` 查询当前租户的自建模板，由 `selectNotificationTemplate` 按「已激活 + 正文为单变量 `{content}`」匹配；命中 0 个或多个都显式失败（`failed`，未发送，不登记去重窗口），不猜、不取第一个。
+>    - **正文存储形态是 `{content}`，不带 `$`**：服务端 `msgContent` 为 Base64，解码后是 `{content}`；文档里的 `${content}` 是模板引擎的变量引用语法。按 `${content}` 匹配会一个都命不中。
+>    - 钉钉渠道 + 单变量文本模板；接收人（钉钉 userId）可选——不配置时不携带 `receivers` 字段，服务端回落模板配置的接收人（2026-11-24 服务端改版；无地址/密钥类配置——登录态复用桌面端会话）。服务端只承诺受理（任务投递到消息队列），无同步送达回执。
 >    - 模板 ID 为雪花 ID（超出 JS 安全整数范围），配置与请求体全链路按十进制数字字符串透传，禁止经 `Number` 转换（会静默失真为另一个 ID）。
 >    - 状态归类：`data === true` → accepted；R 信封业务失败或 HTTP 4xx → failed（服务端明确拒绝，未产生发送）；超时/断连/HTTP 5xx → unknown（请求可能未到达推送服务，结果未知）。成功码接受网关通用集合 `200 / 0 / 0000`，且要求 `success === true`。
 >    - 主进程约束（与 `agentAiConfigApi` 同一范式，**不走 `requestPlatformApi`**）：Access Token 仅约 60 秒有效、由渲染进程单飞续期后同步到主进程，主进程不得主动续期——两个进程用同一 refresh_token 并发续期会触发服务端轮换竞态导致登出。同步间隙内 Token 过期时通知如实归 failed（未发送），不发起注定 401 的请求、不重试。请求体（接收人与通知全文）直接经 fetch 发出，不进入会持久化并随日志上传的 `apiParams` 通道。
@@ -893,7 +897,7 @@ src/services/agentModelApi.ts
 src/services/notificationApi.ts
   值守通知客户端：sendAgentNotification 分发到 apollo-push 唯一通道（文案构造、登录态解析、三态收敛）
 src/services/messageSendApi.ts
-  apollo-push 手工发送客户端（/message-sends 发送、错误码映射、X-Request-ID；依赖注入 access token，不续期、请求体不入日志）
+  apollo-push 消息客户端（/message/send 发送、/customer/message/templates/list 模板查询、错误码映射、X-Request-ID；依赖注入 access token，不续期、请求体不入日志）
 
 src/utils/agent/
   productMatchValidation.ts

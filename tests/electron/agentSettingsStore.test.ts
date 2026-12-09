@@ -74,16 +74,14 @@ describe('applyAgentUserSettings（用户设置 > .env 出厂默认）', () => {
     [PROCESS_ENV_KEYS.agentProductMappingEnabled]: 'true',
     [PROCESS_ENV_KEYS.agentExceptionRecoveryEnabled]: 'true',
     [PROCESS_ENV_KEYS.agentNotifyEnabled]: 'true',
-    [PROCESS_ENV_KEYS.agentNotifyTemplateId]: '2125064379419971586',
-    [PROCESS_ENV_KEYS.agentNotifyTemplateSource]: 'customer',
   };
 
   it('用户关掉的开关不被 env 里的 true 盖回来', () => {
     const env = applyAgentUserSettings(baseEnv, { notifyEnabled: false, productMappingEnabled: false });
     expect(readAgentFeatureSwitches(env)).toEqual({ productMappingEnabled: false, exceptionRecoveryEnabled: true });
     expect(readAgentNotificationConfig(env).enabled).toBe(false);
-    // 未触碰的 env 项原样保留（模板配置不受影响）
-    expect(readAgentNotificationConfig(env).messageTemplateId).toBe('2125064379419971586');
+    // 未触碰的 env 项原样保留
+    expect(readAgentNotificationConfig(env).receivers).toEqual([]);
   });
 
   it('未设置的项沿用 env 默认', () => {

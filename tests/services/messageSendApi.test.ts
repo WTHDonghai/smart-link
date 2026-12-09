@@ -1,15 +1,17 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   interpretMessageSendError,
+  listCustomerMessageTemplates,
   sendMessage,
   MESSAGE_SEND_PATH,
+  MESSAGE_TEMPLATE_LIST_PATH,
   MESSAGE_SEND_VARIABLE_ROOT_NAME,
   type MessageSendClientDeps,
   type MessageSendRequest,
 } from '../../src/services/messageSendApi';
 
 /**
- * apollo-push 手工发送客户端。
+ * apollo-push 消息客户端（发送 + 模板列表查询）。
  * 依赖全部注入（fetch / token / 网关地址），仅 Mock 外部网络 I/O；
  * 信封解包、错误码映射、HTTP 状态归类、雪花 ID 透传全部为真实逻辑。
  */
@@ -99,7 +101,7 @@ describe('interpretMessageSendError 错误码映射', () => {
 });
 
 describe('sendMessage 请求构造', () => {
-  it('data === true 时返回 accepted；携带 App-Auth 与 X-Request-ID；请求体不含单位字段', async () => {
+  it('经 /notification/message/send 发送：data === true 时返回 accepted；携带 App-Auth 与 X-Request-ID', async () => {
     const harness = accepted();
     const result = await sendMessage(buildRequest(), 'AG-20261123-0001', deps(harness));
 
@@ -108,7 +110,10 @@ describe('sendMessage 请求构造', () => {
 
     expect(harness.calls).toHaveLength(1);
     const [{ url, init }] = harness.calls;
-    expect(url).toBe(`https://gateway.example.com${MESSAGE_SEND_PATH}`);
+    // 2026-12-08 统一收敛到 /message/send（带 notification 模块前缀）；旧的 /message-sends 已移除
+    expect(MESSAGE_SEND_PATH).toBe('/notification/message/send');
+    expect(url).toBe('https://gateway.example.com/notification/message/send');
+    expect(url).not.toContain('message-sends');
     const headers = new Headers(init.headers);
     expect(headers.get('App-Auth')).toBe('bearer test-access-token');
     expect(headers.get('X-Request-ID')).toBe('AG-20261123-0001');
@@ -176,13 +181,21 @@ describe('sendMessage 本地校验（请求不发出）', () => {
     expect(harness.calls).toHaveLength(0);
   });
 
-  it('receivers 空数组按缺省语义放行（服务端回落模板配置的接收人，2026-11-24 实测）', async () => {
+  it('receivers 空数组按缺省语义放行，且请求体不携带 receivers 字段（服务端回落模板配置的接收人）', async () => {
     const harness = stubJson({ code: 200, success: true, msg: 'success', data: true });
     const result = await sendMessage(buildRequest({ receivers: [] }), 'r-empty-receivers', deps(harness));
     expect(result.status).toBe('accepted');
     expect(harness.calls).toHaveLength(1);
-    const body = JSON.parse(String(harness.calls[0].init.body)) as { receivers: string[] };
-    expect(body.receivers).toEqual([]);
+    const body = JSON.parse(String(harness.calls[0].init.body)) as Record<string, unknown>;
+    expect('receivers' in body).toBe(false);
+    expect(Object.keys(body).sort()).toEqual(['messageTemplateId', 'source', 'variables']);
+  });
+
+  it('variables 为空对象时请求体不携带 variables 字段', async () => {
+    const harness = accepted();
+    await sendMessage(buildRequest({ variables: {} }), 'r-empty-variables', deps(harness));
+    const body = JSON.parse(String(harness.calls[0].init.body)) as Record<string, unknown>;
+    expect('variables' in body).toBe(false);
   });
 
   it('requestId 为空白时抛错，不发请求', async () => {
@@ -284,5 +297,96 @@ describe('sendMessage HTTP 状态与传输异常归类', () => {
     expect(result.detail).toContain('结果未知');
     expect(result.detail).not.toContain('ding-user-001');
     expect(result.detail).not.toContain('值守提醒');
+  });
+});
+
+describe('listCustomerMessageTemplates 模板列表查询', () => {
+  // 样本取自 2026-12-08 bridgex 真实响应：id 为字符串形态的雪花 ID，msgContent 为 Base64，status 用 A 表示激活
+  const TEMPLATE_ID = '2129872828183228417';
+  const b64 = (text: string): string => Buffer.from(text, 'utf-8').toString('base64');
+
+  function templateRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      id: TEMPLATE_ID,
+      status: 'A',
+      eventCode: 'CUSTOME',
+      name: '异常通知',
+      channelCode: 'DING_TALK_ROBOT',
+      msgType: 'NOTICE',
+      receiver: '',
+      receiverType: 'DING_DING_USER_ID',
+      msgContent: b64('{content}'),
+      ...overrides,
+    };
+  }
+
+  it('GET 模板列表接口：携带 App-Auth，不带请求体与 Content-Type', async () => {
+    const harness = stubJson({ code: 200, success: true, msg: '操作成功', data: [] });
+    await listCustomerMessageTemplates(deps(harness));
+
+    expect(harness.calls).toHaveLength(1);
+    const [{ url, init }] = harness.calls;
+    expect(MESSAGE_TEMPLATE_LIST_PATH).toBe('/notification/customer/message/templates/list');
+    expect(url).toBe('https://gateway.example.com/notification/customer/message/templates/list');
+    expect(init.method).toBe('GET');
+    const headers = new Headers(init.headers);
+    expect(headers.get('App-Auth')).toBe('bearer test-access-token');
+    expect(headers.get('Content-Type')).toBeNull();
+    expect(init.body).toBeUndefined();
+  });
+
+  it('模板 ID 按字符串原样保留（雪花 ID 不失真），正文从 Base64 解码', async () => {
+    const harness = stubJson({ code: 200, success: true, msg: '操作成功', data: [templateRecord()] });
+    const [template, ...rest] = await listCustomerMessageTemplates(deps(harness));
+
+    expect(rest).toEqual([]);
+    expect(template.id).toBe(TEMPLATE_ID);
+    expect(template.id).not.toBe(String(Number(TEMPLATE_ID)));
+    expect(template.name).toBe('异常通知');
+    expect(template.active).toBe(true);
+    expect(template.content).toBe('{content}');
+  });
+
+  it('未激活的模板 active=false；缺少 name / msgContent 的记录不抛错，对应字段为空串', async () => {
+    const harness = stubJson({
+      code: 200,
+      success: true,
+      msg: '操作成功',
+      data: [{ id: '1808790411866882049', status: 'I' }],
+    });
+    const [template] = await listCustomerMessageTemplates(deps(harness));
+    expect(template).toEqual({ id: '1808790411866882049', name: '', active: false, content: '' });
+  });
+
+  it('正文是普通文本而非 Base64 时按原文返回，不把可用模板解码成乱码', async () => {
+    // "{content}" 本身不符合 Base64 字符集（含 { } $），应原样保留
+    const harness = stubJson({ code: 200, success: true, msg: '操作成功', data: [templateRecord({ msgContent: '${content}' })] });
+    const [template] = await listCustomerMessageTemplates(deps(harness));
+    expect(template.content).toBe('${content}');
+  });
+
+  it('data 不是数组（契约异常）时抛错', async () => {
+    const harness = stubJson({ code: 200, success: true, msg: '操作成功', data: { records: [] } });
+    await expect(listCustomerMessageTemplates(deps(harness))).rejects.toThrow('data 不是数组');
+  });
+
+  it('记录的 id 不是正整数 ID 字符串时抛错（雪花 ID 被 JSON 解析成 number 即属此类）', async () => {
+    const harness = stubJson({ code: 200, success: true, msg: '操作成功', data: [templateRecord({ id: Number(TEMPLATE_ID) })] });
+    await expect(listCustomerMessageTemplates(deps(harness))).rejects.toThrow('结构非法');
+  });
+
+  it('业务失败信封与 HTTP 404 都抛错，错误详情带服务端说明', async () => {
+    const business = stubJson({ code: 500, success: false, msg: '查询失败', data: null });
+    await expect(listCustomerMessageTemplates(deps(business))).rejects.toThrow('推送服务拒绝（500）: 查询失败');
+
+    const notFound = stubJson({ code: 404, success: false, msg: 'No endpoint GET /customer/message/templates/list.' }, 404);
+    await expect(listCustomerMessageTemplates(deps(notFound))).rejects.toThrow(
+      '消息模板查询失败（HTTP 404）: No endpoint GET /customer/message/templates/list.'
+    );
+  });
+
+  it('传输层异常原样向上抛，由调用方归为未发送', async () => {
+    const harness = installFetch(() => Promise.reject(new DOMException('The operation was aborted', 'AbortError')));
+    await expect(listCustomerMessageTemplates(deps(harness))).rejects.toThrow('未获有效响应');
   });
 });

@@ -17,10 +17,13 @@
         ├─ 资格过滤：9 种配置/契约类错误码 skip（不告警）
         ├─ 诊断：LLM 结构化结论，不可用/不合规 → 确定性模板（analysisUnavailable=true，照发）
         ├─ 去重：渠道+订单+错误码，30 分钟窗口内重复 → suppressed
-        └─ 发送：apollo-push /notification/message-sends → 钉钉
-              ├─ accepted → 登记去重窗口
-              ├─ failed   → 不登记（下次可再报）
-              └─ unknown  → 登记窗口（防轰炸，窗口过期后可再报）
+        └─ 发送：apollo-push → 钉钉
+              ├─ ① GET /notification/customer/message/templates/list（查当前租户自建模板）
+              ├─ ② 匹配「已激活 + 正文 {content}」；命中 0 个或多个 → failed（不猜）
+              └─ ③ POST /notification/message/send
+                 ├─ accepted → 登记去重窗口
+                 ├─ failed   → 不登记（下次可再报）
+                 └─ unknown  → 登记窗口（防轰炸，窗口过期后可再报）
 ```
 
 ---
@@ -29,12 +32,13 @@
 
 | # | 前置物 | 来源/要求 | 验收检查点 |
 |---|---|---|---|
-| 1 | 已激活钉钉模板 | 推送服务侧创建：渠道绑**钉钉**、正文单变量 `${content}`、status=A | 记下模板 ID（雪花 ID 原样字符串）与来源（system/customer） |
+| 1 | 已激活钉钉模板 | 推送服务侧创建**当前租户的自建模板**：渠道绑**钉钉**、正文单变量 `{content}`、status=A；租户下这样的模板只能有 1 个（多了客户端会报「模板不唯一」并拒绝发送） | 模板 ID 不需要记：客户端发送前自动查询并匹配（2026-12-08 起） |
+| 1b | `/notification/message/send` 已发布到目标网关 | 服务方部署（2026-12-08：生产网关 bridgex 上尚未发布） | CLI 报 `No endpoint POST /message/send.` 即未发布 |
 | 2 | 接收人钉钉 userId | 测试群/测试人 1-2 个 | 避免打扰真实值班 |
 | 3 | 租户 AI 配置已下发 | 平台侧：baseUrl/apiKey/model、enabled=true、diagnosisModel 可用 | 需要测 LLM 诊断路径；缺失则只能测模板兜底路径（也要测） |
 | 4 | 桌面端登录态 | 正常登录一次 | Token 约 60 秒有效，主进程不续期，渲染进程负责续期 |
 | 5 | 值守环境 | 至少一个渠道（美团/抖音）可登录领单 | 用于制造真实失败 |
-| 6 | 遗留 webhook 三项已删除 | `SMARTLINK_AGENT_NOTIFY_WEBHOOK_TYPE/_WEBHOOK_URL/_DINGTALK_SECRET` | 残留会启动报错（这也是检查点 8 的测试项） |
+| 6 | 已废弃配置已删除 | 旧 webhook 三项 `SMARTLINK_AGENT_NOTIFY_WEBHOOK_TYPE/_WEBHOOK_URL/_DINGTALK_SECRET`；旧模板两项 `SMARTLINK_AGENT_NOTIFY_TEMPLATE_ID/_TEMPLATE_SOURCE` | 残留会启动报错（这也是检查点 1 的测试项） |
 
 ---
 
@@ -42,7 +46,7 @@
 
 ```bash
 npm run lint   # 类型检查
-npm test       # 全量用例（当前基线：153 文件 / 1930 用例）
+npm test       # 全量用例
 ```
 
 预期全绿。任何失败先解决再进入阶段 2。
@@ -53,9 +57,10 @@ npm test       # 全量用例（当前基线：153 文件 / 1930 用例）
 
 详细步骤与场景表见 `docs/testing/apollo-push-notification-acceptance.md` §3，此处仅列大纲：
 
-1. 从已登录桌面端 localStorage（`smartlink.platform.tokens`）复制 accessToken，**复制后立刻跑**（约 60 秒有效）；
-2. 运行 `scripts/verifyApolloPushCli.ts` 正常发送（场景 A）→ `accepted`，钉钉收到文案；
-3. 依次验证失败归类：模板不存在（1500006）、未激活（1500030）、来源不匹配（1500031）、过期 token（failed 而非 unknown，桌面端不被登出）。
+1. 从已登录桌面端 localStorage（`smartlink.platform.tokens`）复制 accessToken，复制后尽快跑（有效期以网关下发为准：dev 约 60 秒，bridgex 实测约 16 小时）；
+2. 运行 `scripts/verifyApolloPushCli.ts --list-templates` 确认租户下恰有 1 个匹配的模板；
+3. 运行 `scripts/verifyApolloPushCli.ts` 正常发送（场景 A）→ `accepted`，钉钉收到文案；
+4. 依次验证失败归类：接口未发布（HTTP 404）、无可用模板、模板不唯一、过期 token（failed 而非 unknown，桌面端不被登出）。
 
 > 本阶段全过才继续。传输层不通时，阶段 4 的所有失败都无从归因。
 
@@ -69,18 +74,19 @@ npm test       # 全量用例（当前基线：153 文件 / 1930 用例）
 # .env 追加：
 SMARTLINK_AGENT_EXCEPTION_RECOVERY_ENABLED=true
 SMARTLINK_AGENT_NOTIFY_ENABLED=true
-SMARTLINK_AGENT_NOTIFY_TEMPLATE_ID=<阶段0.1 的模板ID>
-SMARTLINK_AGENT_NOTIFY_TEMPLATE_SOURCE=customer
+# 模板不配置：发送前自动从推送服务查询当前租户的自建模板并匹配（2026-12-08 起）
 # 接收人可选：不配置时走模板兜底接收人；显式配置则覆盖模板
 # SMARTLINK_AGENT_NOTIFY_RECEIVERS=<钉钉userId1>,<钉钉userId2>
-# 确认旧 webhook 三项（_WEBHOOK_TYPE/_WEBHOOK_URL/_DINGTALK_SECRET）已删除
+# 确认已废弃配置均已删除（残留会启动报错）：
+#   旧 webhook 三项（_WEBHOOK_TYPE/_WEBHOOK_URL/_DINGTALK_SECRET）
+#   旧模板两项（SMARTLINK_AGENT_NOTIFY_TEMPLATE_ID / _TEMPLATE_SOURCE）
 ```
 
 ### 3.2 检查点
 
 | # | 检查点 | 操作 | 预期 |
 |---|---|---|---|
-| 1 | 配置 fail-fast | 故意漏配 `SMARTLINK_AGENT_NOTIFY_TEMPLATE_ID` 启动 | 启动报错，指明键名，**不静默** |
+| 1 | 配置 fail-fast | 故意保留已废弃的 `SMARTLINK_AGENT_NOTIFY_TEMPLATE_ID` 启动 | 启动报错，指明该键已失效、模板改为接口获取，**不静默** |
 | 2 | 遗留配置检测 | 环境变量留 `SMARTLINK_AGENT_NOTIFY_WEBHOOK_URL=任意值` 启动 | 显式报错指明通道已移除 |
 | 3 | 能力查询 | 启动后在 DevTools console 执行 `window.host.getAgentCapabilities()`（或经前端设置页观察） | `exceptionRecoveryEnabled=true`；远端 AI enabled=false 时它应为 false |
 | 4 | 零开销确认 | 不设 `SMARTLINK_AGENT_EXCEPTION_RECOVERY_ENABLED` 启动，触发任务失败 | 无诊断事件产生，任务回执照常 |
@@ -136,9 +142,10 @@ SMARTLINK_AGENT_NOTIFY_TEMPLATE_SOURCE=customer
 
 ```
 验收日期：
-模板 ID / 来源 / 接收人：（记录实际值）
+/message/send 是否已发布到目标网关：是/否
+选定的值守通知模板 ID（CLI 输出）/ 接收人：（记录实际值）
 租户 AI 配置 enabled / diagnosisModel：（记录实际值）
-阶段 2 CLI 五场景：A__/B__/C__/D__/E__（通过/失败）
+阶段 2 CLI 场景：A__/B__/C__/D__/E__（通过/失败，场景定义见 apollo-push-notification-acceptance.md §3.3）
 阶段 3 四检查点：1__/2__/3__/4__
 阶段 4.2 八检查点：1__/2__/3__/4__/5__/6__/7__/8__
 阶段 4.3 模板兜底三场景：1__/2__/3__

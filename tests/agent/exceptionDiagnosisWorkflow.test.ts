@@ -56,8 +56,6 @@ function buildNotificationConfig(enabled = true): AgentNotificationConfig {
   return {
     enabled,
     timeoutMs: 5000,
-    messageTemplateId: '',
-    messageTemplateSource: 'system',
     receivers: [],
   };
 }

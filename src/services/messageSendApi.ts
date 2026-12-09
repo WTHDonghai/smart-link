@@ -1,10 +1,14 @@
 /**
- * apollo-push 手工发送消息客户端（仅主进程消费，P3 值守通知通道调用）。
+ * apollo-push 消息客户端（仅主进程消费，P3 值守通知通道调用）。
  *
- * 依据《手工发送通知接口调用说明》（apollo-push /message-sends）：
- * - POST /message-sends 校验通过后投递发送任务（受理 ≠ 渠道送达，无同步回执）；
- * - 同一租户相同请求体约 10 秒内重复提交会被拒绝；需要精确控制幂等时
- *   传 X-Request-ID（不同值视为不同请求）。
+ * 发送接口（2026-12-08 统一收敛）：经网关调 POST /notification/message/send。
+ * 旧的手工发送接口 /message-sends 已移除——它在生产网关 bridgex 上未部署，客户正式版通知全部 404。
+ * - 校验通过后投递发送任务（受理 ≠ 渠道送达，无同步回执）；
+ * - 请求体为接口文档示例的最小集：messageTemplateId + source + variables，receivers 仅在显式配置时携带。
+ *   该接口线上尚未发布，字段集未经实测；发布后若返回参数校验错误，按实测补字段。
+ *
+ * 模板选择：模板 ID 不写死在配置里。dev 与 bridgex 的模板 ID 各不相同，写死必然在其中一个环境失效；
+ * 每次发送前经 listCustomerMessageTemplates 查询当前租户的自建模板，按「已激活 + 正文含 {content}」匹配。
  *
  * 主进程约束（与 agentAiConfigApi 同一范式，刻意不走 requestPlatformApi）：
  * - 不主动续期 Token：续期由渲染进程单飞调度负责，两个进程用同一 refresh_token 并发续期
@@ -26,10 +30,26 @@ import type { MessageTemplateSource } from '@/src/types/agent';
 import type { NotificationSendResult } from './notificationApi';
 
 /** 经网关调用需带 notification 模块前缀（xctp 网关剥前缀后转发 apollo-push，2026-11-24 实测确认） */
-export const MESSAGE_SEND_PATH = '/notification/message-sends';
+export const MESSAGE_SEND_PATH = '/notification/message/send';
+/** 当前租户自建消息模板列表（不分页；2026-12-08 bridgex 实测可用） */
+export const MESSAGE_TEMPLATE_LIST_PATH = '/notification/customer/message/templates/list';
 
-/** 单变量文本模板的变量根名：模板 msgContent 配置为 `${content}`，通知全文经该变量传入 */
+/**
+ * 单变量文本模板的变量根名：通知全文经该变量传入，发送时作为 variables 的 key。
+ * 模板正文在服务端存储为 `{content}`（不带 `$`）；文档里的 `${content}` 是模板引擎的变量引用语法。
+ */
 export const MESSAGE_SEND_VARIABLE_ROOT_NAME = 'content';
+
+/** 当前租户的一个自建消息模板（已做结构收敛与正文解码） */
+export interface MessageTemplateSummary {
+  /** 雪花 ID，按十进制数字字符串透传 */
+  id: string;
+  name: string;
+  /** 已激活（服务端 status = A） */
+  active: boolean;
+  /** 已解码的模板正文；服务端未返回或解码失败时为空串 */
+  content: string;
+}
 
 export interface MessageSendRequest {
   /**
@@ -132,12 +152,62 @@ function buildRequestBody(request: MessageSendRequest): string {
   const body: Record<string, unknown> = {
     messageTemplateId: request.messageTemplateId,
     source: request.source,
-    receivers: request.receivers,
   };
+  // 接收人缺省时不携带该字段：由服务端回落模板配置的接收人
+  if (request.receivers.length > 0) {
+    body.receivers = request.receivers;
+  }
   if (request.variables && Object.keys(request.variables).length > 0) {
     body.variables = request.variables;
   }
   return JSON.stringify(body);
+}
+
+/**
+ * 解码模板正文。服务端以 Base64 存储正文（2026-12-08 bridgex 实测：msgContent = base64("{content}")）；
+ * 不是合法 Base64 时按原文返回，不因编码差异把一个可用模板判成不可用。
+ */
+function decodeTemplateContent(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return Buffer.from(trimmed, 'base64').toString('utf-8');
+}
+
+/**
+ * 把模板列表接口的一条记录收敛为 MessageTemplateSummary。
+ * 结构不符合契约的记录抛错：宁可这次通知显式失败，也不悄悄跳过一条可能就是目标模板的记录。
+ */
+function parseTemplateRecord(raw: unknown): MessageTemplateSummary {
+  if (!isRecord(raw) || !isValidEntityId(raw.id)) {
+    throw new Error('消息模板列表含结构非法的记录（id 不是正整数 ID 字符串）');
+  }
+  return {
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : '',
+    active: raw.status === 'A',
+    content: decodeTemplateContent(typeof raw.msgContent === 'string' ? raw.msgContent : ''),
+  };
+}
+
+/**
+ * 查询当前租户的自建消息模板（只读）。传输失败与业务失败均抛错，由调用方归为"未发送"。
+ */
+export async function listCustomerMessageTemplates(deps: MessageSendClientDeps): Promise<MessageTemplateSummary[]> {
+  const response = await requestJson(deps, 'GET', MESSAGE_TEMPLATE_LIST_PATH, false);
+  if (response.status < 200 || response.status >= 300) {
+    const detail = extractHttpErrorDetail(response.payload);
+    throw new Error(`消息模板查询失败（HTTP ${response.status}）${detail ? `: ${detail}` : ''}`);
+  }
+  if (response.readError) {
+    throw new Error(`消息模板列表响应正文读取失败: ${response.readError}`);
+  }
+  const data = unwrapEnvelope(response.payload);
+  if (!Array.isArray(data)) {
+    throw new Error('消息模板列表响应结构异常（data 不是数组）');
+  }
+  return data.map(parseTemplateRecord);
 }
 
 interface RawResponse {
@@ -147,19 +217,30 @@ interface RawResponse {
   readError: string;
 }
 
-/** 发起一次请求并解析 JSON；网络异常与超时原样向上抛，由调用方归类为 unknown */
-async function postJson(
+/**
+ * 发起一次请求并解析 JSON；网络异常与超时抛出带原因的 Error。
+ * GET 不带请求体与 Content-Type（不带该头发 GET 会让部分网关返回 415）。
+ * outcomeUnknown：写操作（发送）断连后请求可能已到达服务端，报错须如实说明结果未知；只读查询无此语义。
+ */
+async function requestJson(
   deps: MessageSendClientDeps,
+  method: 'GET' | 'POST',
   path: string,
-  body: string,
-  headers: Record<string, string>
+  outcomeUnknown: boolean,
+  body?: string,
+  headers: Record<string, string> = {}
 ): Promise<RawResponse> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs;
   const init: RequestInit = {
-    method: 'POST',
-    headers: { Accept: '*/*', 'Content-Type': 'application/json', 'App-Auth': `bearer ${deps.accessToken}`, ...headers },
-    body,
+    method,
+    headers: {
+      Accept: '*/*',
+      'App-Auth': `bearer ${deps.accessToken}`,
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
+    },
+    ...(body !== undefined ? { body } : {}),
   };
   let response: Response;
   if (timeoutMs !== undefined) {
@@ -170,7 +251,8 @@ async function postJson(
   } catch (error) {
     // 只携带错误名，不带请求体与 URL：错误对象可能含敏感负载
     const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    throw new Error(`发送请求未获有效响应（可能超时或网络中断，结果未知）: ${reason}`);
+    const unknownNote = outcomeUnknown ? '，结果未知' : '';
+    throw new Error(`请求未获有效响应（可能超时或网络中断${unknownNote}）: ${reason}`);
   }
 
   let text = '';
@@ -201,7 +283,7 @@ function extractHttpErrorDetail(payload: unknown): string {
 }
 
 /**
- * 投递一次手工发送。返回受理状态：
+ * 投递一次发送。返回受理状态：
  * - accepted：data === true（任务已投递到消息队列，非渠道送达回执）；
  * - failed：明确拒绝（R 信封业务失败如缺变量/模板不可用、HTTP 4xx）——请求已到达且被拒，未产生发送；
  * - unknown：结果未知（超时/断连、HTTP 5xx 网关或服务端故障）——请求可能未到达推送服务，
@@ -222,7 +304,7 @@ export async function sendMessage(
 
   let response: RawResponse;
   try {
-    response = await postJson(deps, MESSAGE_SEND_PATH, buildRequestBody(request), {
+    response = await requestJson(deps, 'POST', MESSAGE_SEND_PATH, true, buildRequestBody(request), {
       'X-Request-ID': trimmedRequestId,
     });
   } catch (error) {

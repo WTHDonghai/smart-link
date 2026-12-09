@@ -2,9 +2,15 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   buildIncidentNotificationText,
   sendAgentNotification,
+  selectNotificationTemplate,
   MAX_NOTIFICATION_TEXT_LENGTH,
 } from '../../src/services/notificationApi';
-import { MESSAGE_SEND_PATH, MESSAGE_SEND_VARIABLE_ROOT_NAME } from '../../src/services/messageSendApi';
+import {
+  MESSAGE_SEND_PATH,
+  MESSAGE_TEMPLATE_LIST_PATH,
+  MESSAGE_SEND_VARIABLE_ROOT_NAME,
+  type MessageTemplateSummary,
+} from '../../src/services/messageSendApi';
 import type { AgentNotificationConfig } from '../../src/config/agentNotificationConfig';
 import type { ApiFailureContext } from '../../src/types/agent';
 import { clearTokensFromStorage, saveTokensToStorage } from '../../src/services/platformAuth';
@@ -12,17 +18,17 @@ import type { PlatformAuthTokens } from '../../src/types';
 
 /**
  * Agent 值守通知客户端（唯一通道 apollo-push）。
- * 仅 Mock 不可控外部 I/O（fetch），文案构造、登录态门禁、请求体映射、状态语义全部为真实逻辑。
+ * 仅 Mock 不可控外部 I/O（fetch），文案构造、登录态门禁、模板匹配、请求体映射、状态语义全部为真实逻辑。
  */
 
-const SNOWFLAKE_TEMPLATE_ID = '1648173576341270529';
+// 取自 2026-12-08 bridgex 真实模板：租户 023190 的自建模板「异常通知」，msgContent = base64("{content}")
+const CUSTOMER_TEMPLATE_ID = '2129872828183228417';
+const TEMPLATE_BASE64_CONTENT = Buffer.from('{content}', 'utf-8').toString('base64');
 
 function buildConfig(overrides?: Partial<AgentNotificationConfig>): AgentNotificationConfig {
   return {
     enabled: true,
     timeoutMs: 10_000,
-    messageTemplateId: SNOWFLAKE_TEMPLATE_ID,
-    messageTemplateSource: 'system',
     receivers: ['ding-user-001', 'ding-user-002'],
     ...overrides,
   };
@@ -61,6 +67,41 @@ function acceptedEnvelopeResponse(): Response {
     statusText: 'OK',
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** 模板列表接口的响应（结构与真实网关一致：data 为数组，正文 Base64） */
+function templateListResponse(records: unknown[]): Response {
+  return jsonResponse({ code: 200, success: true, msg: '操作成功', data: records });
+}
+
+/** 按真实响应形态构造一条模板记录 */
+function templateRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: CUSTOMER_TEMPLATE_ID,
+    status: 'A',
+    name: '异常通知',
+    channelCode: 'DING_TALK_ROBOT',
+    msgContent: TEMPLATE_BASE64_CONTENT,
+    ...overrides,
+  };
+}
+
+/** 按请求路径分发的应答：模板列表 → templates，发送 → send */
+function installPlatform(responses: { templates: Response; send: Response }): FetchCall[] {
+  return installFetchMock(({ url }) => Promise.resolve(url.endsWith(MESSAGE_TEMPLATE_LIST_PATH) ? responses.templates : responses.send));
+}
+
+/** 只取出发送请求（排除模板列表查询），断言发送请求体时用 */
+function sendCalls(calls: FetchCall[]): FetchCall[] {
+  return calls.filter((call) => call.url.endsWith(MESSAGE_SEND_PATH));
 }
 
 function login(expiresInMs = 3600_000): void {
@@ -218,15 +259,62 @@ describe('buildIncidentNotificationText 接口四要素块（租户/接口/响�
   });
 });
 
+describe('selectNotificationTemplate 模板匹配（已激活 + 正文含 {content}）', () => {
+  const template = (overrides: Partial<MessageTemplateSummary> = {}): MessageTemplateSummary => ({
+    id: '2129872828183228417',
+    name: '异常通知',
+    active: true,
+    content: '{content}',
+    ...overrides,
+  });
+
+  it('唯一命中时返回该模板', () => {
+    const target = template();
+    expect(selectNotificationTemplate([template({ id: '1', active: false }), target])).toBe(target);
+  });
+
+  it('未激活的模板不参与匹配', () => {
+    expect(() => selectNotificationTemplate([template({ active: false })])).toThrow('未找到可用的值守通知模板');
+  });
+
+  it('正文不含 {content} 的模板不参与匹配（不是值守通知用的单变量模板）', () => {
+    expect(() => selectNotificationTemplate([template({ content: '您的验证码是{code}' })])).toThrow('未找到可用的值守通知模板');
+  });
+
+  it('回归：按服务端真实存储形态匹配——正文是 {content}，不带 $ 前缀', () => {
+    // 2026-12-08 bridgex 实测 msgContent = "e2NvbnRlbnR9"，即 base64("{content}")。
+    // 曾经按文档里的变量引用写法 ${content} 去匹配，结果一个模板都命不中，每条通知都会失败。
+    expect(Buffer.from('e2NvbnRlbnR9', 'base64').toString('utf-8')).toBe('{content}');
+    expect(selectNotificationTemplate([template()]).id).toBe('2129872828183228417');
+    // 带 $ 的写法不是服务端的存储形态，不能作为匹配依据
+    expect(template().content).not.toContain('$');
+  });
+
+  it('没有模板时报错，并列出现有模板数量供排查', () => {
+    expect(() => selectNotificationTemplate([])).toThrow(
+      '未找到可用的值守通知模板：当前租户没有「已激活且正文含 {content}」的自建消息模板（现有自建模板 0 个: 无）'
+    );
+  });
+
+  it('命中多个时报错并列出候选，不取第一个——发错模板等于把告警发给错误的人', () => {
+    expect(() => selectNotificationTemplate([template({ id: '11', name: '异常通知' }), template({ id: '12', name: '异常通知-备份' })])).toThrow(
+      '值守通知模板不唯一：有 2 个「已激活且正文含 {content}」的自建消息模板（11（异常通知）、12（异常通知-备份））。请在推送服务台只保留一个激活的值守通知模板。'
+    );
+  });
+});
+
 describe('sendAgentNotification 发送（唯一通道 apollo-push）', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     clearTokensFromStorage();
   });
 
-  it('经网关发送：请求体正确映射配置与文案，携带 App-Auth 与 X-Request-ID', async () => {
+  it('先查模板再发送：模板 ID 取自接口而非配置，请求体映射文案，携带 App-Auth 与 X-Request-ID', async () => {
     login();
-    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    const calls = installPlatform({
+      templates: templateListResponse([templateRecord()]),
+      send: acceptedEnvelopeResponse(),
+    });
     const timeoutArgs: number[] = [];
     const originalTimeout = AbortSignal.timeout;
     AbortSignal.timeout = ((ms: number) => {
@@ -242,25 +330,87 @@ describe('sendAgentNotification 发送（唯一通道 apollo-push）', () => {
       AbortSignal.timeout = originalTimeout;
     }
 
-    expect(calls).toHaveLength(1);
-    const [{ url, init }] = calls;
-    expect(url).toBe(`https://gateway.example.com${MESSAGE_SEND_PATH}`);
-    expect(url.endsWith(MESSAGE_SEND_PATH)).toBe(true);
+    // 两次请求：先 GET 模板列表，再 POST 发送；两次都套用通知超时
+    expect(calls).toHaveLength(2);
+    expect(calls.map((call) => call.url)).toEqual([
+      `https://gateway.example.com${MESSAGE_TEMPLATE_LIST_PATH}`,
+      `https://gateway.example.com${MESSAGE_SEND_PATH}`,
+    ]);
+    expect(timeoutArgs).toEqual([7000, 7000]);
+    expect(MESSAGE_SEND_PATH).toBe('/notification/message/send');
+
+    const [{ url, init }] = sendCalls(calls);
     const headers = new Headers(init.headers);
     expect(headers.get('App-Auth')).toBe('bearer test-access-token');
     expect(headers.get('X-Request-ID')).toBe('AG-20261123-0001');
-    expect(timeoutArgs).toEqual([7000]);
 
     const body = JSON.parse(String(init.body));
-    expect(body.messageTemplateId).toBe(SNOWFLAKE_TEMPLATE_ID);
-    expect(body.source).toBe('system');
+    expect(body.messageTemplateId).toBe(CUSTOMER_TEMPLATE_ID);
+    expect(typeof body.messageTemplateId).toBe('string');
+    expect(body.source).toBe('customer');
     expect(body.receivers).toEqual(['ding-user-001', 'ding-user-002']);
     expect(body.variables).toEqual({ [MESSAGE_SEND_VARIABLE_ROOT_NAME]: buildText() });
+    expect(url).not.toContain('message-sends');
   });
 
-  it('缺少 requestId：抛错且不发请求（无幂等键不投递）', async () => {
+  it('未配置接收人时回落模板接收人：请求体不带 receivers 字段', async () => {
     login();
-    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    const calls = installPlatform({ templates: templateListResponse([templateRecord()]), send: acceptedEnvelopeResponse() });
+    const result = await sendAgentNotification(buildConfig({ receivers: [] }), buildText(), { requestId: 'AG-1' });
+    expect(result.status).toBe('accepted');
+    expect('receivers' in (JSON.parse(String(sendCalls(calls)[0].init.body)) as object)).toBe(false);
+  });
+
+  it('租户没有可用模板：返回 failed（未发送），不发发送请求', async () => {
+    login();
+    const calls = installPlatform({ templates: templateListResponse([]), send: acceptedEnvelopeResponse() });
+    const result = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-2' });
+    expect(result.status).toBe('failed');
+    expect(result.detail).toContain('本次通知未发送');
+    expect(result.detail).toContain('未找到可用的值守通知模板');
+    expect(sendCalls(calls)).toHaveLength(0);
+  });
+
+  it('模板命中多个：返回 failed（未发送），不猜测、不取第一个', async () => {
+    login();
+    const calls = installPlatform({
+      templates: templateListResponse([templateRecord(), templateRecord({ id: '2129872828183228999', name: '备份' })]),
+      send: acceptedEnvelopeResponse(),
+    });
+    const result = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-3' });
+    expect(result.status).toBe('failed');
+    expect(result.detail).toContain('值守通知模板不唯一');
+    expect(sendCalls(calls)).toHaveLength(0);
+  });
+
+  it('模板查询失败（接口 404）：返回 failed（未发送），如实带上服务端说明', async () => {
+    login();
+    const calls = installPlatform({
+      templates: jsonResponse({ code: 404, success: false, msg: 'No endpoint GET /customer/message/templates/list.' }, 404),
+      send: acceptedEnvelopeResponse(),
+    });
+    const result = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-4' });
+    expect(result.status).toBe('failed');
+    expect(result.detail).toContain('消息模板查询失败（HTTP 404）');
+    expect(sendCalls(calls)).toHaveLength(0);
+  });
+
+  it('模板查询断连：返回 failed（未发送），不发起发送', async () => {
+    login();
+    const calls = installFetchMock(({ url }) =>
+      url.endsWith(MESSAGE_TEMPLATE_LIST_PATH)
+        ? Promise.reject(new DOMException('The operation was aborted', 'AbortError'))
+        : Promise.resolve(acceptedEnvelopeResponse())
+    );
+    const result = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-5' });
+    expect(result.status).toBe('failed');
+    expect(result.detail).toContain('本次通知未发送');
+    expect(sendCalls(calls)).toHaveLength(0);
+  });
+
+  it('缺少 requestId：抛错且不发任何请求（无幂等键不投递，也不去查模板）', async () => {
+    login();
+    const calls = installPlatform({ templates: templateListResponse([templateRecord()]), send: acceptedEnvelopeResponse() });
     await expect(sendAgentNotification(buildConfig(), buildText())).rejects.toThrow('requestId');
     await expect(sendAgentNotification(buildConfig(), buildText(), { requestId: '   ' })).rejects.toThrow('requestId');
     expect(calls).toHaveLength(0);
@@ -268,7 +418,7 @@ describe('sendAgentNotification 发送（唯一通道 apollo-push）', () => {
 
   it('文案守卫：空文案与超长在发送前拒绝，请求不发出', async () => {
     login();
-    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    const calls = installPlatform({ templates: templateListResponse([templateRecord()]), send: acceptedEnvelopeResponse() });
     await expect(sendAgentNotification(buildConfig(), '   ', { requestId: 'AG-1' })).rejects.toThrow('通知内容不能为空');
     await expect(
       sendAgentNotification(buildConfig(), 'x'.repeat(MAX_NOTIFICATION_TEXT_LENGTH + 1), { requestId: 'AG-2' })
@@ -277,7 +427,7 @@ describe('sendAgentNotification 发送（唯一通道 apollo-push）', () => {
   });
 
   it('平台授权缺失或已过期：返回 failed（未发送），不发起请求、不触发续期', async () => {
-    const calls = installFetchMock(() => Promise.resolve(acceptedEnvelopeResponse()));
+    const calls = installPlatform({ templates: templateListResponse([templateRecord()]), send: acceptedEnvelopeResponse() });
 
     const noLogin = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-1' });
     expect(noLogin.status).toBe('failed');
@@ -295,21 +445,15 @@ describe('sendAgentNotification 发送（唯一通道 apollo-push）', () => {
   it('服务端明确拒绝与链路故障的状态透传：业务码与 5xx 分别为 failed / unknown', async () => {
     login();
 
-    installFetchMock(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ code: 1500033, success: false, msg: '缺少必填模板变量: content', data: null }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-    );
+    installPlatform({
+      templates: templateListResponse([templateRecord()]),
+      send: jsonResponse({ code: 1500033, success: false, msg: '缺少必填模板变量: content', data: null }),
+    });
     const failed = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-3' });
     expect(failed.status).toBe('failed');
     expect(failed.detail).toContain('1500033');
 
-    installFetchMock(() =>
-      Promise.resolve(new Response(JSON.stringify({ msg: '网关故障' }), { status: 502, headers: { 'Content-Type': 'application/json' } }))
-    );
+    installPlatform({ templates: templateListResponse([templateRecord()]), send: jsonResponse({ msg: '网关故障' }, 502) });
     const unknown = await sendAgentNotification(buildConfig(), buildText(), { requestId: 'AG-4' });
     expect(unknown.status).toBe('unknown');
     expect(unknown.detail).toContain('结果未知');

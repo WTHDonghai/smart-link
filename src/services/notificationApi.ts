@@ -2,7 +2,9 @@
  * Agent 值守消息推送客户端（仅主进程消费，P3 异常诊断工作流调用）。
  *
  * 唯一通知通道为 apollo-push（2026-11-23 决策，webhook 群机器人通道已移除）：
- * - 经文旅平台网关调 POST /message-sends，钉钉渠道 + 单变量文本模板（${content}）；
+ * - 经文旅平台网关调 POST /notification/message/send（2026-12-08 统一，旧 /message-sends 已移除），
+ *   钉钉渠道 + 单变量文本模板（变量 content，正文存储形态 {content}）；
+ * - 模板不写死：发送前从推送服务查询当前租户的自建模板，按「已激活 + 正文含 {content}」匹配；
  * - 登录态复用桌面端会话，主进程不续期（约束详见 messageSendApi 头注释）；
  * - 服务端只承诺受理（任务投递到消息队列），无送达回执，状态收敛为
  *   accepted（受理）/ failed（明确拒绝）/ unknown（结果未知）；
@@ -12,7 +14,13 @@
 
 import type { AgentNotificationConfig } from '../config/agentNotificationConfig';
 import type { ApiFailureContext } from '../types/agent';
-import { sendMessage, MESSAGE_SEND_VARIABLE_ROOT_NAME, type MessageSendClientDeps } from './messageSendApi';
+import {
+  listCustomerMessageTemplates,
+  sendMessage,
+  MESSAGE_SEND_VARIABLE_ROOT_NAME,
+  type MessageSendClientDeps,
+  type MessageTemplateSummary,
+} from './messageSendApi';
 import { getPlatformBaseUrl, loadTokensFromStorage } from './platformAuth';
 
 /** 钉钉渠道文本消息上限 2048 字节；预留安全余量并禁止悄悄截断 */
@@ -152,7 +160,42 @@ function resolveApolloPushDeps(config: AgentNotificationConfig): { ok: true; dep
 }
 
 /**
+ * 模板正文里变量占位符的写法。服务端存储的正文不带 `$` 前缀
+ * （2026-12-08 bridgex 实测：模板「异常通知」msgContent = base64("{content}")，解码后是 `{content}`）。
+ * 文档里的 `${content}` 是模板引擎的变量引用语法，不是存储形态；按 `${content}` 匹配会一个都命不中。
+ */
+export const TEMPLATE_VARIABLE_PLACEHOLDER = `{${MESSAGE_SEND_VARIABLE_ROOT_NAME}}`;
+
+/**
+ * 从当前租户的自建模板中选出值守通知模板。
+ * 模板 ID 不写死在配置里：按「已激活 + 正文为单变量 {content}」匹配。
+ * - 命中 0 个或多个都显式报错，不猜、不取第一个——发错模板等于把告警发给错误的人或渲染成错误的内容；
+ * - 多个命中时列出候选 ID 与名称，便于在推送服务台停用多余的模板。
+ */
+export function selectNotificationTemplate(templates: readonly MessageTemplateSummary[]): MessageTemplateSummary {
+  const matches = templates.filter(
+    (template) => template.active && template.content.includes(TEMPLATE_VARIABLE_PLACEHOLDER)
+  );
+  if (matches.length === 1) {
+    return matches[0];
+  }
+  const describe = (list: readonly MessageTemplateSummary[]): string =>
+    list.map((template) => `${template.id}（${template.name || '未命名'}）`).join('、') || '无';
+  if (matches.length === 0) {
+    throw new Error(
+      `未找到可用的值守通知模板：当前租户没有「已激活且正文含 ${TEMPLATE_VARIABLE_PLACEHOLDER}」的自建消息模板` +
+        `（现有自建模板 ${templates.length} 个: ${describe(templates)}）。请在推送服务台创建或激活模板。`
+    );
+  }
+  throw new Error(
+    `值守通知模板不唯一：有 ${matches.length} 个「已激活且正文含 ${TEMPLATE_VARIABLE_PLACEHOLDER}」的自建消息模板` +
+      `（${describe(matches)}）。请在推送服务台只保留一个激活的值守通知模板。`
+  );
+}
+
+/**
  * 发送一条值守通知文本（唯一通道 apollo-push）。
+ * 模板由推送服务实时查询得到（不读配置里的模板 ID），发送前先查后发，共两次请求。
  * 返回契约：accepted（服务受理）/ failed（明确拒绝，含登录态缺失即"未发送"）/ unknown（结果未知）；
  * 空文案、超长、缺 requestId 时抛错，请求不发出。
  */
@@ -172,10 +215,20 @@ export async function sendAgentNotification(
     // 请求未发出：归 failed 而非 unknown，避免把"未登录"误报成"网络结果未知"并错误登记去重窗口
     return { status: 'failed', detail: resolved.reason };
   }
+
+  let template: MessageTemplateSummary;
+  try {
+    template = selectNotificationTemplate(await listCustomerMessageTemplates(resolved.deps));
+  } catch (error) {
+    // 查询失败或模板不唯一：本次通知未发出，如实归 failed（不登记去重窗口，下次异常可再尝试）
+    const reason = error instanceof Error ? error.message : String(error);
+    return { status: 'failed', detail: `值守通知模板获取失败，本次通知未发送: ${reason}` };
+  }
+
   return sendMessage(
     {
-      messageTemplateId: config.messageTemplateId,
-      source: config.messageTemplateSource,
+      messageTemplateId: template.id,
+      source: 'customer',
       receivers: config.receivers,
       variables: { [MESSAGE_SEND_VARIABLE_ROOT_NAME]: text },
     },
