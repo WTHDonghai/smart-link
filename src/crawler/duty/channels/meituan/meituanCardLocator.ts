@@ -1,4 +1,5 @@
 import type { Page, FrameLocator, Locator } from 'playwright';
+import { withBrowserClickUnlocked } from '@/src/crawler/browserClickLock';
 import {
   ACTION_TIMEOUT,
   HUMAN_DELAY,
@@ -41,7 +42,9 @@ export async function locateMeituanOrderCard(
     for (let i = 0; i < count; i++) {
       const candidate = items.nth(i);
       if (!await isElementVisible(candidate)) continue;
-      await candidate.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.QUICK_ACTION) }).catch(() => {});
+      await withBrowserClickUnlocked(page, () =>
+        candidate.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.QUICK_ACTION) })
+      ).catch(() => {});
       await humanDelay(page, ...HUMAN_DELAY.MEDIUM);
 
       const matches = await isProbeVisible(

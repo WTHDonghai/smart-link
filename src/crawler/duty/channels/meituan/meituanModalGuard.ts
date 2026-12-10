@@ -1,5 +1,6 @@
 import type { Page, FrameLocator, Locator } from 'playwright';
 import { logger } from '@/src/services/logger';
+import { withBrowserClickUnlocked } from '@/src/crawler/browserClickLock';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import { OTA_RISK_TEXT_PATTERN } from '@/src/utils/otaRiskPatterns';
 import {
@@ -41,7 +42,7 @@ export async function clickWithModalBypass(
   const timeout = options?.timeout;
   const dismiss = dismissFn || ((p: Page) => dismissMeituanNoticeModals(p));
   try {
-    await locator.click({ timeout });
+    await withBrowserClickUnlocked(page, () => locator.click({ timeout }));
   } catch (clickErr) {
     const clickErrMsg = clickErr instanceof Error ? clickErr.message : String(clickErr);
     logger.warn(`[美团弹窗守卫] 目标元素点击受阻，可能存在弹窗遮挡，尝试探测并关闭提示弹窗: ${clickErrMsg}`, {
@@ -67,7 +68,7 @@ export async function clickWithModalBypass(
         module: 'DUTY_TASK',
         channelId: 'MEITUAN',
       });
-      await locator.click({ timeout });
+      await withBrowserClickUnlocked(page, () => locator.click({ timeout }));
       logger.info('[美团弹窗守卫] 弹窗关闭后目标元素重试点击成功', {
         module: 'DUTY_TASK',
         channelId: 'MEITUAN',
@@ -216,7 +217,9 @@ export async function dismissMeituanNoticeModals(
               channelId: 'MEITUAN',
               meta: { title, attempt: attempt + 1 },
             });
-            await dismissBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) });
+            await withBrowserClickUnlocked(page, () =>
+              dismissBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) })
+            );
             clickSuccess = true;
           } catch (clickErr) {
             const errMsg = clickErr instanceof Error ? clickErr.message : String(clickErr);
@@ -327,7 +330,9 @@ export async function confirmMeituanRightsModal(
     await updateVisualTrackerStatus(page, '🛡️ 检测到「权益确认」弹窗，正在点击确认...', 'action');
 
     try {
-      await confirmBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) });
+      await withBrowserClickUnlocked(page, () =>
+        confirmBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) })
+      );
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       await updateVisualTrackerStatus(page, '⚠️ 「权益确认」弹窗点击失败，请人工处理', 'warn');

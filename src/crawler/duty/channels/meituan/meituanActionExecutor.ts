@@ -1,4 +1,5 @@
 import type { Page, Response } from 'playwright';
+import { withBrowserClickUnlocked } from '@/src/crawler/browserClickLock';
 import { updateVisualTrackerStatus, visualClickLocator } from '@/src/crawler/visualTracker';
 import type { DutyActionDryRunOptions, DutyActionVerificationResult } from '../../dutyContracts';
 import {
@@ -147,7 +148,7 @@ export class MeituanActionExecutor {
 
     if (currentValue !== cleanConfirmNo) {
       if (typeof targetInput.pressSequentially === 'function') {
-        await targetInput.click().catch(() => {});
+        await withBrowserClickUnlocked(page, () => targetInput.click()).catch(() => {});
         await targetInput.pressSequentially(cleanConfirmNo, {
           delay: getScaledKeystrokeDelay(),
         });

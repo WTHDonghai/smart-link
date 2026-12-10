@@ -1,5 +1,6 @@
 import type { Page, FrameLocator, Locator } from 'playwright';
 import { logger } from '@/src/services/logger';
+import { withBrowserClickUnlocked } from '@/src/crawler/browserClickLock';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import { OTA_RISK_TEXT_PATTERN } from '@/src/utils/otaRiskPatterns';
 import { ACTION_TIMEOUT, getScaledTimeout, isProbeVisible } from '../../dutyTimingConfig';
@@ -36,7 +37,7 @@ export async function clickWithModalBypass(
   const timeout = options?.timeout;
   const dismiss = dismissFn || ((p: Page) => dismissDouyinNoticeModals(p));
   try {
-    await locator.click({ timeout });
+    await withBrowserClickUnlocked(page, () => locator.click({ timeout }));
   } catch (clickErr) {
     const clickErrMsg = clickErr instanceof Error ? clickErr.message : String(clickErr);
     logger.warn(`[抖音弹窗守卫] 目标元素点击受阻，可能存在弹窗遮挡，尝试探测并关闭提示弹窗: ${clickErrMsg}`, {
@@ -62,7 +63,7 @@ export async function clickWithModalBypass(
         module: 'DUTY_TASK',
         channelId: 'DOUYIN',
       });
-      await locator.click({ timeout });
+      await withBrowserClickUnlocked(page, () => locator.click({ timeout }));
       logger.info('[抖音弹窗守卫] 弹窗关闭后目标元素重试点击成功', {
         module: 'DUTY_TASK',
         channelId: 'DOUYIN',
@@ -178,7 +179,9 @@ export async function dismissDouyinNoticeModals(
           if (!btnVisible) continue;
 
           await updateVisualTrackerStatus(page, '🛡️ 检测到提示弹窗，已自动关闭以恢复操作', 'action');
-          await dismissBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) }).catch(() => {});
+          await withBrowserClickUnlocked(page, () =>
+            dismissBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) })
+          ).catch(() => {});
           await modal.waitFor({ state: 'hidden', timeout: getScaledTimeout(ACTION_TIMEOUT.ELEMENT) }).catch(() => {});
           dismissedAny = true;
           dismissedInThisAttempt = true;

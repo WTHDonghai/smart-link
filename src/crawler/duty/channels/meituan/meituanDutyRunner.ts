@@ -1,5 +1,9 @@
 import type { Page, Response } from 'playwright';
 import { createPersistentBrowserSession } from '@/src/crawler/browserManager';
+import {
+  installBrowserClickLock,
+  unlockBrowserClickForManualVerification,
+} from '@/src/crawler/browserClickLock';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import {
   BaseChannelDutyRunner,
@@ -76,6 +80,8 @@ export class MeituanDutyRunner extends BaseChannelDutyRunner {
       }
     } catch (error) {
       await assertNoMeituanPageRisk(page);
+      // 页面未就绪常见于登录态失效/扫码登录，临时放行人工点击便于运营处理
+      await unlockBrowserClickForManualVerification(page);
       throw new DutyExecutionError(
         `美团商家后台页面元素加载超时 (${timeout}ms): ${error instanceof Error ? error.message : String(error)}`,
         MeituanDutyErrorCode.TARGET_PAGE_NOT_READY,
@@ -101,10 +107,17 @@ export class MeituanDutyRunner extends BaseChannelDutyRunner {
       channelCode: this.channelCode,
       headless,
       startMaximized: !headless,
+      // 值守期间以 Kiosk 全屏运行，隐藏标签栏/地址栏/窗口控制按钮，避免人工点击浏览器外壳
+      kioskMode: !headless,
     });
     this.watchSessionLifecycle(this.session);
 
     const page = this.session.page;
+
+    if (!headless) {
+      // 值守期间锁定人工点击，防止操作人员误点干扰自动化；风控验证时由风险模块临时解锁
+      await installBrowserClickLock(this.session.context, page);
+    }
 
     await updateVisualTrackerStatus(page, '🤖 正在导航至美团商家后台待处理订单页面...', 'action');
     const currentUrl = typeof page.url === 'function' ? page.url() : '';
@@ -117,6 +130,10 @@ export class MeituanDutyRunner extends BaseChannelDutyRunner {
         timeout: getScaledTimeout(DEFAULT_DUTY_TIMING.action.PAGE_NAVIGATION),
       });
     }
+    if (!headless) {
+      // 导航后对最终文档与 iframe 再补装一次：外部 CDP 会话下 init script 可能不可用
+      await installBrowserClickLock(this.session.context, page);
+    }
     try {
       await page.bringToFront();
     } catch {
@@ -126,9 +143,14 @@ export class MeituanDutyRunner extends BaseChannelDutyRunner {
     // 页面就绪门禁：等待核心骨架挂载与 3-8s 沉淀缓冲，确保后续任务不会因过早定位点击而失败
     await this.waitForPageReady(page);
 
+    if (!headless) {
+      // 页面稳定后再补装一次，覆盖骨架渲染阶段后挂载的业务 iframe
+      await installBrowserClickLock(this.session.context, page);
+    }
+
     this.running = true;
 
-    await updateVisualTrackerStatus(page, '🛡️ 美团订单值守已激活，正在复用渠道绑定页面...', 'success');
+    await updateVisualTrackerStatus(page, '🛡️ 美团订单值守已激活，浏览器操作已锁定，正在复用渠道绑定页面...', 'success');
   }
 
   /**

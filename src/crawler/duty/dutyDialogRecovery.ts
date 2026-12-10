@@ -16,6 +16,7 @@
  */
 
 import type { Page } from 'playwright';
+import { withBrowserClickUnlocked } from '@/src/crawler/browserClickLock';
 import { observeDutyPage } from './dutyPageObserver';
 import {
   decideDialogDisposition,
@@ -71,7 +72,7 @@ async function clickDialogDismissButton(
     .filter({ hasText: disposition.targetDialogTitle ?? '' })
     .first();
   const dismissButton = dialog.getByRole('button', { name: disposition.dismissButtonText ?? '关闭' });
-  await dismissButton.click({ timeout: 5000 });
+  await withBrowserClickUnlocked(page, () => dismissButton.click({ timeout: 5000 }));
   return true;
 }
 

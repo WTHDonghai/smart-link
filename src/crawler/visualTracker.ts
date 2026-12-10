@@ -1,4 +1,5 @@
 import type { Page, BrowserContext, Locator } from 'playwright';
+import { withBrowserClickUnlocked } from './browserClickLock';
 import { VISUAL_TRACKER_CSS } from './visualTrackerStyles';
 import { ACTION_TIMEOUT, getScaledTimeout } from './duty/dutyTimingConfig';
 
@@ -712,13 +713,15 @@ export async function visualClickLocator(
       await page.waitForTimeout(25).catch(() => {});
 
       // 5. 执行 Playwright 真实点击（显式透传相对偏移量 position，确保物理点击落点带有正态自然散布，严禁被 Playwright 重置至绝对正中心）
-      await locator.click({
-        timeout: getScaledTimeout(ACTION_TIMEOUT.CLICK),
-        position: {
-          x: Math.round(offsetX),
-          y: Math.round(offsetY),
-        },
-      });
+      await withBrowserClickUnlocked(page, () =>
+        locator.click({
+          timeout: getScaledTimeout(ACTION_TIMEOUT.CLICK),
+          position: {
+            x: Math.round(offsetX),
+            y: Math.round(offsetY),
+          },
+        })
+      );
     } finally {
       // 6. 状态保障清理：确保即使点击抛出异常或超时，光标依然解除点击态，高亮框正常清理
       try {
@@ -740,7 +743,9 @@ export async function visualClickLocator(
     }
   } else {
     // 若无法获取边界框，直接执行真实标准点击，严禁 force 穿透
-    await locator.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.CLICK) });
+    await withBrowserClickUnlocked(page, () =>
+      locator.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.CLICK) })
+    );
   }
 }
 

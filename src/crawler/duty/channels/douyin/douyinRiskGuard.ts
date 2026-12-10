@@ -3,6 +3,10 @@ import type { DouyinPageRiskEvidence, DouyinResponseRiskContext, DouyinRiskEvide
 import type { ApiFailureContext } from '@/src/types/agent';
 import { findDouyinResponseRisk, redactDouyinDiagnosticText, redactDouyinDiagnosticUrl, serializeDouyinOriginalError } from '@/src/utils/douyinRiskDiagnostics';
 import { OTA_RISK_TEXT_PATTERN } from '@/src/utils/otaRiskPatterns';
+import {
+  setBrowserClickLocked,
+  unlockBrowserClickForManualVerification,
+} from '@/src/crawler/browserClickLock';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import { buildApiFailureContext, stripUrlQuery } from '../../apiFailureContext';
 import { logger } from '@/src/services/logger';
@@ -43,7 +47,14 @@ function throwDouyinRisk(riskEvidence: DouyinRiskEvidence, checkpoint: string, o
 
 export async function assertNoDouyinPageRisk(page: Page, checkpoint = '页面风控检查', originalError?: unknown): Promise<void> {
   const riskEvidence = await findDouyinPageRisk(page);
-  if (!riskEvidence) return;
+  if (!riskEvidence) {
+    // 验证已解除后恢复人工点击锁，避免值守页面被误操作
+    await setBrowserClickLocked(page, true);
+    return;
+  }
+
+  // 风控/滑块需要人工在浏览器内操作，临时放行人工点击，避免值守点击锁阻断验证
+  await unlockBrowserClickForManualVerification(page);
   await updateVisualTrackerStatus(page, '⚠️ 抖音提示安全验证/滑块，需要人工在浏览器中完成验证', 'warn');
   throwDouyinRisk(riskEvidence, checkpoint, originalError);
 }

@@ -1,4 +1,8 @@
 import type { Page, Frame } from 'playwright';
+import {
+  setBrowserClickLocked,
+  unlockBrowserClickForManualVerification,
+} from '@/src/crawler/browserClickLock';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import { OTA_RISK_TEXT_PATTERN } from '@/src/utils/otaRiskPatterns';
 import { DutyExecutionError, MeituanDutyErrorCode } from './meituanDutyContracts';
@@ -8,6 +12,8 @@ import { DutyExecutionError, MeituanDutyErrorCode } from './meituanDutyContracts
  */
 export async function assertNoMeituanPageRisk(page: Page): Promise<void> {
   if (await checkMeituanPageRisk(page)) {
+    // 风控/滑块需要人工在浏览器内操作，临时放行人工点击，避免值守点击锁阻断验证
+    await unlockBrowserClickForManualVerification(page);
     await updateVisualTrackerStatus(page, '⚠️ 美团提示安全验证/滑块，需要人工在浏览器中完成验证', 'warn');
     throw new DutyExecutionError(
       '美团页面提示安全验证或操作频繁，需要人工在浏览器中完成验证',
@@ -15,6 +21,9 @@ export async function assertNoMeituanPageRisk(page: Page): Promise<void> {
       false
     );
   }
+
+  // 验证已解除后恢复人工点击锁，避免值守页面被误操作
+  await setBrowserClickLocked(page, true);
 }
 
 /**
