@@ -2212,7 +2212,7 @@ describe('meituanDutyRunner', () => {
       expect(clickedActions).not.toContain('ack-btn-click');
     });
 
-    it('confirmImport (real mode) should reload page and await waitForPageReady to prevent memory leak', async () => {
+    it('confirmImport (real mode) should not reload page after completion', async () => {
       (runner as unknown as { running: boolean }).running = true;
       const reloadSpy = vi.fn().mockResolvedValue(undefined);
       const readySpy = vi.spyOn(runner, 'waitForPageReady').mockResolvedValue(undefined);
@@ -2264,11 +2264,11 @@ describe('meituanDutyRunner', () => {
       };
 
       await runner.confirmImport('CFM-RELOAD-1', 'MT-ORD-RELOAD');
-      expect(reloadSpy).toHaveBeenCalledWith({ waitUntil: 'domcontentloaded' });
-      expect(readySpy).toHaveBeenCalledTimes(1);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(readySpy).not.toHaveBeenCalled();
     });
 
-    it('confirmCancel (real mode) should reload page and await waitForPageReady to prevent memory leak', async () => {
+    it('confirmCancel (real mode) should not reload page after completion', async () => {
       (runner as unknown as { running: boolean }).running = true;
       const reloadSpy = vi.fn().mockResolvedValue(undefined);
       const readySpy = vi.spyOn(runner, 'waitForPageReady').mockResolvedValue(undefined);
@@ -2303,8 +2303,8 @@ describe('meituanDutyRunner', () => {
       };
 
       await runner.confirmCancel('MT-ORD-CANCEL-RELOAD');
-      expect(reloadSpy).toHaveBeenCalledWith({ waitUntil: 'domcontentloaded' });
-      expect(readySpy).toHaveBeenCalledTimes(1);
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(readySpy).not.toHaveBeenCalled();
     });
   });
 

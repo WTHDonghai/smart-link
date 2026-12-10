@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_MEITUAN_PROTOCOL_SCHEMA,
@@ -6,6 +8,7 @@ import {
   cleanMeituanOrder,
 } from '../../../src/services/protocols/meituanProtocol';
 import { cleanChannelOrder } from '../../../src/services/protocols';
+import { buildImportPayloadFromUnifiedOrder } from '../../../src/utils/template/orderPayloadTransformer';
 import type { ChannelProtocolSchema } from '../../../src/types/template';
 
 describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
@@ -244,7 +247,7 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
       ]);
     });
 
-    it('should extract pricing strictly from priceInfo floorPrice matching order settlement price', () => {
+    it('should extract pricing strictly from roomNightPriceModels.orderBasePriceModel.floorPrice.price', () => {
       const realPayload = {
         data: {
           orderId: '5035036080553098350',
@@ -256,12 +259,24 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
           checkOutDateString: '2026-09-30 00:00:00',
           floorPrice: 29540,
           price: 35168,
+          roomNightPriceModels: [
+            {
+              date: 1790611200000,
+              dateStr: '2026-09-29 00:00:00',
+              paymentUnitId: '3803962976768182158',
+              orderBasePriceModel: {
+                floorPrice: { originalPrice: 41272, price: 29540 },
+                salePrice: { originalPrice: 46900, price: 35168 },
+              },
+            },
+          ],
+          // 旧版 priceInfo 明细故意写成不同金额，验证其不再作为每日价格来源
           priceInfo: [
             {
               commission: 5628,
               date: 1790611200000,
               dateString: '2026-09-29 00:00:00',
-              floorPrice: 29540,
+              floorPrice: 12345,
               paymentUnitId: '3803962976768182158',
               price: 35168,
               subRatio: 1200,
@@ -282,6 +297,37 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
       expect(unified.booking.pricing).toEqual([
         { date: '2026-09-29', price: 295.4 },
       ]);
+    });
+
+    it('should build import payload from meituanRealOrder.json with roomNightPriceModels pricing', () => {
+      const rawPayload = JSON.parse(
+        readFileSync(resolve(__dirname, '../../fixtures/meituanRealOrder.json'), 'utf-8')
+      );
+
+      const channelOrder = cleanMeituanOrder(rawPayload);
+      const unified = channelOrder.toUnifiedOrder('【自动入单】渠道无早，已由系统处理');
+      const importPayload = buildImportPayloadFromUnifiedOrder(unified, unified.unitId ?? null);
+
+      expect(unified.booking.pricing).toEqual([
+        { date: '2026-09-29', price: 295.4 },
+      ]);
+      expect(importPayload).toMatchObject({
+        extUnitCode: '781913923',
+        orders: [
+          {
+            otaOrderId: '5035036080553098350',
+            otaChannel: 'MEITUAN',
+            booking: {
+              arrival: '2026-09-29',
+              departure: '2026-09-30',
+              nights: 1,
+              quantity: 1,
+              totalPrice: 295.4,
+              pricing: [{ date: '2026-09-29', price: 295.4 }],
+            },
+          },
+        ],
+      });
     });
 
     it('结算金额应以 orderBasePriceModel.floorPrice.price 为权威来源，覆盖顶层冗余副本', () => {
@@ -362,7 +408,7 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
       ]);
     });
 
-    it('should keep only the first priceInfo row per date for multi-room duplicate daily details', () => {
+    it('should keep only the first roomNightPriceModels row per date for multi-room duplicate daily details', () => {
       const multiRoomPayload = {
         data: {
           orderId: '5035036080553098350',
@@ -375,17 +421,49 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
           roomCount: 2,
           floorPrice: 59080,
           price: 70336,
+          roomNightPriceModels: [
+            { dateStr: '2026-09-29 00:00:00', orderBasePriceModel: { floorPrice: { price: 29540 } } },
+            { dateStr: '2026-09-29 00:00:00', orderBasePriceModel: { floorPrice: { price: 29541 } } }, // 第二间房同日重复行
+            { dateStr: '2026-09-30 00:00:00', orderBasePriceModel: { floorPrice: { price: 29540 } } },
+            { dateStr: '2026-09-30 00:00:00', orderBasePriceModel: { floorPrice: { price: 29541 } } },
+          ],
+          // 旧版 priceInfo 金额错误，必须被忽略
           priceInfo: [
-            { dateString: '2026-09-29 00:00:00', floorPrice: 29540 },
-            { dateString: '2026-09-29 00:00:00', floorPrice: 29541 }, // 第二间房同日重复行
-            { dateString: '2026-09-30 00:00:00', floorPrice: 29540 },
-            { dateString: '2026-09-30 00:00:00', floorPrice: 29541 },
+            { dateString: '2026-09-29 00:00:00', floorPrice: 12345 },
+            { dateString: '2026-09-30 00:00:00', floorPrice: 12345 },
           ],
         },
       };
 
       const unified = cleanMeituanOrder(multiRoomPayload).toUnifiedOrder('');
 
+      expect(unified.booking.pricing).toEqual([
+        { date: '2026-09-29', price: 295.4 },
+        { date: '2026-09-30', price: 295.4 },
+      ]);
+    });
+
+    it('should ignore legacy priceInfo pricing when roomNightPriceModels is absent', () => {
+      const legacyPayload = {
+        data: {
+          orderId: 'MT-LEGACY-PRICE-1',
+          goodsId: 'GOODS-LEGACY-1',
+          ratePlanName: '美团会员特惠',
+          paymentType: 0,
+          roomName: '豪华大床房',
+          checkInDateString: '2026-09-29 00:00:00',
+          checkOutDateString: '2026-10-01 00:00:00',
+          floorPrice: 59080,
+          priceInfo: [
+            { dateString: '2026-09-29 00:00:00', floorPrice: 12345 },
+            { dateString: '2026-09-30 00:00:00', floorPrice: 12345 },
+          ],
+        },
+      };
+
+      const unified = cleanMeituanOrder(legacyPayload).toUnifiedOrder('');
+
+      // 旧 priceInfo 不再参与计算，按总价 590.80 / 2 晚平摊
       expect(unified.booking.pricing).toEqual([
         { date: '2026-09-29', price: 295.4 },
         { date: '2026-09-30', price: 295.4 },

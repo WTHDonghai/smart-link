@@ -11,6 +11,7 @@ import type {
   UnifiedOrderProtocol,
 } from '../../types/template';
 import { normalizeOrderPayload } from '../../utils/template/protocolNormalizer';
+import { safeFormatDate as fmtDate } from '../../utils/template/filters';
 
 /** 美团真实订单协议样本数据 (源自生产采集报文) */
 export const MEITUAN_RAW_SAMPLE_ORDER = {
@@ -849,24 +850,40 @@ export function cleanMeituanOrder(
     context['间夜数'] = context.nights;
   }
 
-  // 标准化每日价格 (OrderProtocolPricing[])：直接从美团真实报文的 data.priceInfo 取值
-  // 多间房时同一日期会拆成多行明细，按日期分组仅取第一行（即一间房的日价）
-  const rawPriceInfo = Array.isArray(data.priceInfo)
-    ? (data.priceInfo as Array<Record<string, unknown>>)
+  // 标准化每日价格 (OrderProtocolPricing[])：唯一权威来源为 roomNightPriceModels
+  // 金额取 roomNightPriceModels[].orderBasePriceModel.floorPrice.price（单位：分）
+  // 旧版 priceInfo 数据取数有误，明确不再兼容，缺失时按总价平摊推导兜底
+  // 多间房时同一日期可能重复出现，按日期分组仅取第一行（即一间房的日价）
+  const pricingByDate = new Map<string, OrderProtocolPricing>();
+  const rawRoomNightPriceModels = Array.isArray(data.roomNightPriceModels)
+    ? (data.roomNightPriceModels as Array<Record<string, unknown>>)
     : [];
 
-  const pricingByDate = new Map<string, OrderProtocolPricing>();
-  for (const item of rawPriceInfo) {
-    const date = String(item.dateString || item.date || '').slice(0, 10);
+  for (const item of rawRoomNightPriceModels) {
+    const date = fmtDate(item.dateStr || item.dateString || item.bizDay || item.date);
     if (!date || pricingByDate.has(date)) continue; // 同日期重复明细仅保留首行
+
+    const basePriceModel = item.orderBasePriceModel;
+    const floorPriceModel =
+      basePriceModel && typeof basePriceModel === 'object'
+        ? (basePriceModel as Record<string, unknown>).floorPrice
+        : undefined;
+    const floorPrice =
+      floorPriceModel && typeof floorPriceModel === 'object'
+        ? (floorPriceModel as Record<string, unknown>).price
+        : undefined;
+    const floorPriceCents = Number(floorPrice);
+    if (floorPrice == null || !Number.isFinite(floorPriceCents)) continue;
+
     pricingByDate.set(date, {
       date,
-      price: Math.round((Number(item.floorPrice ?? item.price ?? 0) / 100) * 100) / 100,
+      price: Math.round((floorPriceCents / 100) * 100) / 100,
     });
   }
+
   let pricing: OrderProtocolPricing[] = Array.from(pricingByDate.values());
 
-  // 仅在原始接口报文未提供 priceInfo 明细且存在入离日期时，根据总价平摊推导
+  // 仅在原始接口报文未提供 roomNightPriceModels 明细且存在入离日期时，根据总价平摊推导
   if (pricing.length === 0 && context.checkInDate && context.checkOutDate) {
     const nights = Math.max(1, Number(context.nights || 1));
     const totalPrice = Number(context.floorPrice ?? context.salePrice ?? 0);

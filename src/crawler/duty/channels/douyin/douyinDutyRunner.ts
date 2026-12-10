@@ -96,9 +96,11 @@ export class DouyinDutyRunner extends BaseChannelDutyRunner {
   public async start(): Promise<void> {
     if (this.running && this.isSessionAlive()) return;
 
+    const headless = process.env[PROCESS_ENV_KEYS.playwrightHeadless] === 'true';
     this.session = await createPersistentBrowserSession({
       channelCode: this.channelCode,
-      headless: process.env[PROCESS_ENV_KEYS.playwrightHeadless] === 'true',
+      headless,
+      startMaximized: !headless,
     });
     this.watchSessionLifecycle(this.session);
 

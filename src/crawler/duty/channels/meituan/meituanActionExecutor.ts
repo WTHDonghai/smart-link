@@ -15,6 +15,7 @@ import {
   isModalVisible,
 } from '../../dutyTimingConfig';
 import { assertNoMeituanPageRisk } from './meituanRiskGuard';
+import { confirmMeituanRightsModal } from './meituanModalGuard';
 import { getMeituanOrderScope, locateMeituanOrderCard } from './meituanCardLocator';
 
 export interface ActionExecutorOptions extends DutyActionDryRunOptions {
@@ -207,6 +208,9 @@ export class MeituanActionExecutor {
 
     await visualClickLocator(page, dialogConfirmBtn, `点击弹窗「确认接受」按钮确认订单「${otaOrderId}」`);
     await humanDelay(page, ...HUMAN_DELAY.MEDIUM);
+
+    // 7. 接单成功后可能弹出「权益确认」弹窗，识别并点击确认，避免遮挡后续值守操作
+    await confirmMeituanRightsModal(page, scope);
   }
 
   /**

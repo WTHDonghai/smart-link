@@ -419,7 +419,7 @@ describe('美团真实接口原始报文测试验证 (Meituan Production Raw Pay
     expect(vars['paytype']).toBe('预付');
     expect(vars['付款方式']).toBe('预付');
 
-    // 2. 验证每日价格 pricing：必须严格来自 priceInfo[0].floorPrice (295.40)，绝不取 checkInDateModels 的 469.00
+    // 2. 验证每日价格 pricing：该历史样本未提供 roomNightPriceModels，按总价平摊推导 (295.40)，绝不取 checkInDateModels 的 469.00
     expect(vars['pricing']).toEqual([
       { date: '2026-09-29', price: 295.4 },
     ]);

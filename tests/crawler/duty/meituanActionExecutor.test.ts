@@ -37,6 +37,84 @@ describe('meituanActionExecutor', () => {
       );
     });
 
+    it('should click the rights confirmation modal after real submit when it appears', async () => {
+      const executor = new MeituanActionExecutor();
+      let storedInputValue = '';
+      const rightsConfirmClick = vi.fn().mockResolvedValue(undefined);
+
+      const mockCard = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        click: vi.fn().mockResolvedValue(undefined),
+        scrollIntoViewIfNeeded: vi.fn().mockResolvedValue(undefined),
+      };
+      const mockAcceptBtn = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        click: vi.fn().mockResolvedValue(undefined),
+        scrollIntoViewIfNeeded: vi.fn().mockResolvedValue(undefined),
+      };
+      const mockModalInput = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        inputValue: vi.fn(async () => storedInputValue),
+        fill: vi.fn(async (val: string) => {
+          storedInputValue = val;
+        }),
+        scrollIntoViewIfNeeded: vi.fn().mockResolvedValue(undefined),
+      };
+      const mockModalConfirmBtn = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        click: vi.fn().mockResolvedValue(undefined),
+        scrollIntoViewIfNeeded: vi.fn().mockResolvedValue(undefined),
+      };
+      const mockRightsConfirmBtn = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        click: rightsConfirmClick,
+      };
+      const mockRightsModal = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        locator: vi.fn().mockReturnValue({ first: () => mockRightsConfirmBtn }),
+        waitFor: vi.fn().mockResolvedValue(undefined),
+      };
+      const mockDialog = {
+        isVisible: vi.fn().mockResolvedValue(true),
+        locator: vi.fn((sel: string) => ({
+          first: () => {
+            if (sel.includes('input')) return mockModalInput;
+            if (sel.includes('确认接受')) return mockModalConfirmBtn;
+            return { isVisible: vi.fn().mockResolvedValue(false) };
+          },
+        })),
+      };
+
+      const mockPage = {
+        url: () => 'https://eb.meituan.com/dealorder',
+        waitForTimeout: vi.fn().mockResolvedValue(undefined),
+        isClosed: vi.fn().mockReturnValue(false),
+        locator: vi.fn((sel: string) => {
+          if (sel.includes('button.mtd-btn.op-btn.mtd-btn-primary:has-text("接受")')) {
+            return { first: () => mockAcceptBtn };
+          }
+          if (sel.includes('modal-container:has-text("酒店确认号")')) {
+            return { first: () => mockDialog };
+          }
+          if (sel.includes('.order-member-rights-edit-wrapper')) {
+            return { first: () => mockRightsModal };
+          }
+          return {
+            count: vi.fn().mockResolvedValue(1),
+            nth: () => mockCard,
+            first: () => ({ isVisible: vi.fn().mockResolvedValue(true) }),
+          };
+        }),
+      } as unknown as Page;
+
+      const refreshOrderList = vi.fn().mockResolvedValue({} as Response);
+
+      await executor.confirmImport(mockPage, 'CFM-RIGHTS-1', 'MT-RIGHTS-1', { refreshOrderList });
+
+      expect(storedInputValue).toBe('CFM-RIGHTS-1');
+      expect(rightsConfirmClick).toHaveBeenCalledTimes(1);
+    });
+
     it('should safely return verification result in dryRun mode without submitting', async () => {
       const executor = new MeituanActionExecutor();
 

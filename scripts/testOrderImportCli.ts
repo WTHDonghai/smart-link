@@ -5,7 +5,10 @@ import {
   MEITUAN_RAW_SAMPLE_ORDER,
   DOUYIN_RAW_SAMPLE_ORDER,
 } from '../src/services/protocols';
-import { renderRemarkFromVariables } from '../src/utils/template/orderPayloadTransformer';
+import {
+  buildImportPayloadFromUnifiedOrder,
+  renderRemarkFromVariables,
+} from '../src/utils/template/orderPayloadTransformer';
 
 interface CliArgs {
   filePath?: string;
@@ -179,6 +182,12 @@ async function main() {
   console.log(`🚀 2. [${resolvedChannel}] 最终导入中台实体 (UnifiedOrderProtocol)`);
   console.log('======================================================');
   console.log(JSON.stringify(cleanUnified, null, 2));
+
+  const importPayload = buildImportPayloadFromUnifiedOrder(unified, unified.unitId ?? null);
+  console.log('\n======================================================');
+  console.log(`📦 3. [${resolvedChannel}] 导入接口请求体 (POST /toolkit/orders/import・ImportPayload)`);
+  console.log('======================================================');
+  console.log(JSON.stringify(importPayload, null, 2));
 }
 
 main().catch((err) => {

@@ -84,6 +84,64 @@ describe('browserManager', () => {
     expect(mockContext.close).toHaveBeenCalledTimes(1);
   });
 
+  it('should launch duty browser with --start-maximized and remove fixed window size', async () => {
+    const mockContext = createMockContext();
+    vi.mocked(chromium.launchPersistentContext).mockResolvedValue(mockContext as unknown as never);
+
+    const session = await createPersistentBrowserSession({
+      channelCode: 'MEITUAN',
+      headless: false,
+      startMaximized: true,
+    });
+
+    const [, calledOptions] = vi.mocked(chromium.launchPersistentContext).mock.calls[0];
+    const args = (calledOptions?.args || []) as string[];
+    expect(args).toContain('--start-maximized');
+    expect(args.some((arg) => arg.startsWith('--window-size='))).toBe(false);
+
+    await session.close();
+  });
+
+  it('should maximize a reused browser window via CDP when startMaximized is requested later', async () => {
+    const send = vi.fn().mockImplementation(async (method: string) => {
+      if (method === 'Browser.getWindowForTarget') return { windowId: 42 };
+      return {};
+    });
+    const detach = vi.fn().mockResolvedValue(undefined);
+    const mockPage = {
+      bringToFront: vi.fn().mockResolvedValue(undefined),
+      evaluate: vi.fn().mockResolvedValue(undefined),
+      isClosed: vi.fn().mockReturnValue(false),
+      context: () => ({
+        newCDPSession: vi.fn().mockResolvedValue({ send, detach }),
+      }),
+    };
+    const mockContext = {
+      addInitScript: vi.fn().mockResolvedValue(undefined),
+      pages: vi.fn().mockReturnValue([mockPage]),
+      newPage: vi.fn().mockResolvedValue(mockPage),
+      close: vi.fn().mockResolvedValue(undefined),
+      on: vi.fn(),
+    };
+    vi.mocked(chromium.launchPersistentContext).mockResolvedValue(mockContext as unknown as never);
+
+    const session = await createPersistentBrowserSession({ channelCode: 'MEITUAN', headless: false });
+    const reusedSession = await createPersistentBrowserSession({
+      channelCode: 'MEITUAN',
+      headless: false,
+      startMaximized: true,
+    });
+
+    expect(reusedSession).toBe(session);
+    expect(send).toHaveBeenCalledWith('Browser.getWindowForTarget');
+    expect(send).toHaveBeenCalledWith('Browser.setWindowBounds', {
+      windowId: 42,
+      bounds: { windowState: 'maximized' },
+    });
+
+    await session.close();
+  });
+
   it('should respect SMARTLINK_USER_DATA_DIR env variable when set in Electron environment', async () => {
     const customUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-user-data-'));
     process.env.SMARTLINK_USER_DATA_DIR = customUserData;

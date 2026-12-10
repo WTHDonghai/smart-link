@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Page, Frame } from 'playwright';
 import { logger } from '@/src/services/logger';
-import { dismissMeituanNoticeModals, clickWithModalBypass } from '@/src/crawler/duty/channels/meituan/meituanModalGuard';
+import { dismissMeituanNoticeModals, clickWithModalBypass, confirmMeituanRightsModal } from '@/src/crawler/duty/channels/meituan/meituanModalGuard';
 import { checkMeituanPageRisk, assertNoMeituanPageRisk } from '@/src/crawler/duty/channels/meituan/meituanRiskGuard';
 import { DutyExecutionError, MeituanDutyErrorCode } from '@/src/crawler/duty/channels/meituan/meituanDutyContracts';
 
@@ -349,6 +349,64 @@ describe('meituanGuards (Single Responsibility Principle Extraction)', () => {
         expect.stringContaining('等待提示弹窗「通知」隐藏消失超时: Timeout 1500ms waiting for hidden'),
         expect.objectContaining({ module: 'DUTY_TASK', channelId: 'MEITUAN' })
       );
+    });
+  });
+
+  describe('confirmMeituanRightsModal', () => {
+    it('should detect order-member-rights modal and click its primary confirmation button', async () => {
+      let modalVisible = true;
+      const clickSpy = vi.fn().mockImplementation(async () => {
+        modalVisible = false;
+      });
+
+      const confirmBtn = {
+        first: () => confirmBtn,
+        isVisible: vi.fn().mockResolvedValue(true),
+        click: clickSpy,
+      };
+
+      const rightsModal = {
+        first: () => rightsModal,
+        isVisible: vi.fn().mockImplementation(async () => modalVisible),
+        locator: vi.fn().mockReturnValue(confirmBtn),
+        waitFor: vi.fn().mockResolvedValue(undefined),
+      };
+
+      const locatorSpy = vi.fn().mockReturnValue(rightsModal);
+      const evaluateSpy = vi.fn().mockResolvedValue(true);
+      const mockPage = {
+        locator: locatorSpy,
+        waitForTimeout: vi.fn().mockResolvedValue(undefined),
+        isClosed: vi.fn().mockReturnValue(false),
+        evaluate: evaluateSpy,
+      } as unknown as Page;
+
+      const confirmed = await confirmMeituanRightsModal(mockPage);
+
+      expect(confirmed).toBe(true);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(locatorSpy.mock.calls[0][0]).toContain('.order-member-rights-edit-wrapper');
+      // HUD 状态必须在点击完成后从「正在点击」推进为最终成功态
+      expect(
+        evaluateSpy.mock.calls.some(([, payload]) =>
+          String((payload as { text?: string } | undefined)?.text || '').includes('权益确认已完成')
+        )
+      ).toBe(true);
+    });
+
+    it('should return false when rights modal is not visible', async () => {
+      const rightsModal = {
+        first: () => rightsModal,
+        isVisible: vi.fn().mockResolvedValue(false),
+        locator: vi.fn(),
+      };
+      const mockPage = {
+        locator: vi.fn().mockReturnValue(rightsModal),
+      } as unknown as Page;
+
+      const confirmed = await confirmMeituanRightsModal(mockPage);
+
+      expect(confirmed).toBe(false);
     });
   });
 

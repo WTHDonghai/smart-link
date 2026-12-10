@@ -2,7 +2,12 @@ import type { Page, FrameLocator, Locator } from 'playwright';
 import { logger } from '@/src/services/logger';
 import { updateVisualTrackerStatus } from '@/src/crawler/visualTracker';
 import { OTA_RISK_TEXT_PATTERN } from '@/src/utils/otaRiskPatterns';
-import { ACTION_TIMEOUT, getScaledTimeout, isProbeVisible } from '../../dutyTimingConfig';
+import {
+  ACTION_TIMEOUT,
+  getScaledTimeout,
+  isModalVisible,
+  isProbeVisible,
+} from '../../dutyTimingConfig';
 
 /**
  * 安全提取弹窗标题（优先读取 .mtd-modal-title，防御性处理以防不同 DOM 结构或测试 Mock 差异）
@@ -266,4 +271,89 @@ export async function dismissMeituanNoticeModals(
   }
 
   return dismissedAny;
+}
+
+/**
+ * 处理美团接单后可能弹出的「权益确认」弹窗。
+ * 该类弹窗会遮挡订单列表并阻断后续值守操作，识别到后必须点击「确认 / 我知道了」完成确认。
+ *
+ * @param page Playwright Page
+ * @param preferredScope 优先探查的作用域（通常为 iframe scope 或顶层 page）
+ * @returns 是否检测到并成功确认了权益弹窗
+ */
+export async function confirmMeituanRightsModal(
+  page: Page,
+  preferredScope?: Page | FrameLocator
+): Promise<boolean> {
+  if (!page) return false;
+
+  const scopes: (Page | FrameLocator)[] = [];
+  if (preferredScope) {
+    scopes.push(preferredScope);
+  }
+  if (!scopes.includes(page)) {
+    scopes.push(page);
+  }
+
+  for (const scope of scopes) {
+    if (!scope || typeof scope.locator !== 'function') continue;
+
+    const rightsModal = scope.locator(
+      '.order-member-rights-edit-wrapper, ' +
+      '.mtd-modal-wrapper:has-text("权益确认"), ' +
+      '.modal-container:has-text("需向客户提供以下权益")'
+    ).first();
+
+    if (!await isModalVisible(rightsModal, ACTION_TIMEOUT.MODAL)) continue;
+
+    const confirmBtn = rightsModal.locator(
+      '.bottom-actions button.mtd-btn.mtd-btn-primary, ' +
+      '.bottom-actions button.mtd-btn-primary, ' +
+      '.bottom-actions button:has-text("确认"), ' +
+      '.bottom-actions button:has-text("我知道了"), ' +
+      '.bottom-actions button:has-text("确定")'
+    ).first();
+
+    if (!await isProbeVisible(confirmBtn, ACTION_TIMEOUT.ELEMENT)) {
+      await updateVisualTrackerStatus(page, '⚠️ 检测到「权益确认」弹窗，但未找到确认按钮', 'warn');
+      logger.warn('[美团弹窗守卫] 检测到「权益确认」弹窗，但未找到可见的确认按钮', {
+        module: 'DUTY_TASK',
+        channelId: 'MEITUAN',
+        meta: { action: 'rights_modal_confirm_btn_missing' },
+      });
+      continue;
+    }
+
+    await updateVisualTrackerStatus(page, '🛡️ 检测到「权益确认」弹窗，正在点击确认...', 'action');
+
+    try {
+      await confirmBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      await updateVisualTrackerStatus(page, '⚠️ 「权益确认」弹窗点击失败，请人工处理', 'warn');
+      logger.warn(`[美团弹窗守卫] 点击「权益确认」弹窗确认按钮失败: ${errMsg}`, {
+        module: 'DUTY_TASK',
+        channelId: 'MEITUAN',
+        details: errMsg,
+        meta: { error: errMsg, action: 'rights_modal_confirm_click_failed' },
+      });
+      continue;
+    }
+
+    try {
+      await rightsModal.waitFor({ state: 'hidden', timeout: getScaledTimeout(ACTION_TIMEOUT.ELEMENT) });
+    } catch {
+      // 弹窗已关闭或动画未在超时内完成，不影响确认动作本身
+    }
+
+    await updateVisualTrackerStatus(page, '✅ 权益确认已完成，继续订单值守', 'success');
+    logger.info('[美团弹窗守卫] 已检测并确认「权益确认」弹窗，页面操作恢复', {
+      module: 'DUTY_TASK',
+      channelId: 'MEITUAN',
+      meta: { action: 'rights_modal_confirmed' },
+    });
+    return true;
+  }
+
+  return false;
 }

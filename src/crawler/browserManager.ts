@@ -9,6 +9,8 @@ import { PROCESS_ENV_KEYS } from '../types/env';
 export interface LaunchBrowserOptions {
   channelCode: string;
   headless?: boolean;
+  /** 可视化模式下以最大化窗口启动（订单值守场景） */
+  startMaximized?: boolean;
 }
 
 export interface BrowserSession {
@@ -211,6 +213,29 @@ async function tryConnectExistingBrowser(
 }
 
 /**
+ * 通过 CDP 将已存在的浏览器窗口最大化（兼容复用会话/外部 CDP 场景）
+ */
+async function maximizeBrowserWindow(page: Page): Promise<void> {
+  try {
+    const context = typeof page.context === 'function' ? page.context() : null;
+    if (!context || typeof context.newCDPSession !== 'function') return;
+
+    const cdp = await context.newCDPSession(page);
+    try {
+      const { windowId } = await cdp.send('Browser.getWindowForTarget');
+      await cdp.send('Browser.setWindowBounds', {
+        windowId,
+        bounds: { windowState: 'maximized' },
+      });
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  } catch {
+    // 最大化失败不阻断值守启动
+  }
+}
+
+/**
  * 获取或创建渠道绑定的持久化 Chromium 会话；同一渠道只保留一个浏览器上下文并唯一绑定一个 Tab。
  */
 export async function createPersistentBrowserSession(
@@ -231,6 +256,9 @@ export async function createPersistentBrowserSession(
         } catch {
           // 忽略前台激活异常
         }
+        if (options.startMaximized) {
+          await maximizeBrowserWindow(existingSession.page);
+        }
       }
       return existingSession;
     }
@@ -244,6 +272,9 @@ export async function createPersistentBrowserSession(
         await restoredPage.bringToFront();
       } catch {
         // 忽略前台激活异常
+      }
+      if (options.startMaximized) {
+        await maximizeBrowserWindow(restoredPage);
       }
     }
 
@@ -261,6 +292,9 @@ export async function createPersistentBrowserSession(
         await cdpSession.page.bringToFront?.();
       } catch {
         // 忽略前台激活异常
+      }
+      if (options.startMaximized) {
+        await maximizeBrowserWindow(cdpSession.page);
       }
     }
 
@@ -304,11 +338,23 @@ export async function createPersistentBrowserSession(
     releaseProfileLocks(profileDir);
   }
 
+  const shouldStartMaximized = Boolean(options.startMaximized) && !isHeadless;
+  const launchArgs = getStealthLaunchArgs();
+  if (shouldStartMaximized) {
+    // --window-size 会覆盖 --start-maximized，二者同时存在时需移除固定窗口尺寸
+    const windowSizeIndex = launchArgs.findIndex((arg) => arg.startsWith('--window-size='));
+    if (windowSizeIndex >= 0) {
+      launchArgs.splice(windowSizeIndex, 1);
+    }
+    launchArgs.push('--start-maximized');
+  }
+  launchArgs.push(`--remote-debugging-port=${debugPort}`);
+
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: isHeadless,
     channel: 'chrome',
     chromiumSandbox: true,
-    args: [...getStealthLaunchArgs(), `--remote-debugging-port=${debugPort}`],
+    args: launchArgs,
     ignoreDefaultArgs: ['--enable-automation', '--no-sandbox', '--use-mock-keychain', '--password-store=basic'],
     viewport: null,
     locale: 'zh-CN',
@@ -335,6 +381,9 @@ export async function createPersistentBrowserSession(
       await page.bringToFront();
     } catch {
       // 忽略前台激活异常
+    }
+    if (shouldStartMaximized) {
+      await maximizeBrowserWindow(page);
     }
     await ensureVisualTrackerInjected(page);
   }
