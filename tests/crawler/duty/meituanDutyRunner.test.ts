@@ -894,7 +894,7 @@ describe('meituanDutyRunner', () => {
         };
         const mockSession = {
           page: mockPage,
-          context: {},
+          context: { addInitScript: async () => {} },
           close: vi.fn(),
         };
 
@@ -920,7 +920,7 @@ describe('meituanDutyRunner', () => {
         };
         const mockSession = {
           page: mockPage,
-          context: {},
+          context: { addInitScript: async () => {} },
           close: vi.fn(),
         };
 

@@ -53,11 +53,11 @@ describe('browserClickLock', () => {
     });
   });
 
-  it('should keep installation best-effort for test doubles or unsupported external contexts', async () => {
+  it('should surface installation failures instead of silently skipping the lock', async () => {
     const page = {} as unknown as Page;
     const context = {} as unknown as BrowserContext;
 
-    await expect(installBrowserClickLock(context, page)).resolves.toBeUndefined();
+    await expect(installBrowserClickLock(context, page)).rejects.toThrow();
   });
 
   it('should set the lock state on every frame', async () => {

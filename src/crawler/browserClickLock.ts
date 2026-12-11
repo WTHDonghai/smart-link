@@ -120,19 +120,14 @@ export async function installBrowserClickLock(
   context: BrowserContext,
   page: Page
 ): Promise<void> {
-  if (!page) return;
-
-  try {
-    await context.addInitScript(installBrowserClickLockScript, {
-      stateKey: CLICK_LOCK_STATE_KEY,
-      locked: true,
-    });
-  } catch {
-    // 测试桩或外部 CDP 环境下上下文可能不支持 init script，忽略即可
-  }
+  // 安装失败必须显式抛出，避免值守在“看起来已锁定”但实际未生效的状态下继续运行。
+  await context.addInitScript(installBrowserClickLockScript, {
+    stateKey: CLICK_LOCK_STATE_KEY,
+    locked: true,
+  });
 
   const frames = collectBrowserTargets(page);
-  await Promise.allSettled(
+  await Promise.all(
     frames.map((frame) =>
       typeof frame.evaluate === 'function'
         ? frame.evaluate(installBrowserClickLockScript, {

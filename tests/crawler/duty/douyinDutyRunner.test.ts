@@ -152,7 +152,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -186,7 +186,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -263,7 +263,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -355,7 +355,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -412,7 +412,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -466,7 +466,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -520,7 +520,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -584,7 +584,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -669,7 +669,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 
@@ -703,7 +703,7 @@ describe('douyinDutyRunner', () => {
 
       vi.mocked(createPersistentBrowserSession).mockResolvedValue({
         page: mockPage,
-        context: {},
+        context: { addInitScript: async () => {} },
         close: async () => {},
       } as unknown as import('../../../src/crawler/browserManager').BrowserSession);
 

@@ -128,10 +128,6 @@ export class MeituanDutyRunner extends BaseChannelDutyRunner {
         timeout: getScaledTimeout(DEFAULT_DUTY_TIMING.action.PAGE_NAVIGATION),
       });
     }
-    if (!headless) {
-      // 导航后对最终文档与 iframe 再补装一次：外部 CDP 会话下 init script 可能不可用
-      await installBrowserClickLock(this.session.context, page);
-    }
     try {
       await page.bringToFront();
     } catch {
@@ -140,11 +136,6 @@ export class MeituanDutyRunner extends BaseChannelDutyRunner {
 
     // 页面就绪门禁：等待核心骨架挂载与 3-8s 沉淀缓冲，确保后续任务不会因过早定位点击而失败
     await this.waitForPageReady(page);
-
-    if (!headless) {
-      // 页面稳定后再补装一次，覆盖骨架渲染阶段后挂载的业务 iframe
-      await installBrowserClickLock(this.session.context, page);
-    }
 
     this.running = true;
 
