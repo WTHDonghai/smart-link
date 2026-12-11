@@ -107,8 +107,6 @@ export class DouyinDutyRunner extends BaseChannelDutyRunner {
       channelCode: this.channelCode,
       headless,
       startMaximized: !headless,
-      // 值守期间以 Kiosk 全屏运行，隐藏标签栏/地址栏/窗口控制按钮，避免人工点击浏览器外壳
-      kioskMode: !headless,
     });
     this.watchSessionLifecycle(this.session);
 
@@ -151,7 +149,7 @@ export class DouyinDutyRunner extends BaseChannelDutyRunner {
 
     this.running = true;
 
-    await updateVisualTrackerStatus(page, '🛡️ 抖音订单值守已激活，浏览器操作已锁定，正在复用渠道绑定页面...', 'success');
+    await updateVisualTrackerStatus(page, '🛡️ 抖音订单值守已激活，人工点击已锁定，正在复用渠道绑定页面...', 'success');
   }
 
   /**

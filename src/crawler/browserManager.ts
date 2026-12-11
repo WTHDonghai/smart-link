@@ -11,11 +11,6 @@ export interface LaunchBrowserOptions {
   headless?: boolean;
   /** 可视化模式下以最大化窗口启动（订单值守场景） */
   startMaximized?: boolean;
-  /**
-   * 可视化模式下以 Chrome Kiosk 全屏启动（订单值守场景）。
-   * Kiosk 会隐藏标签栏、地址栏与窗口控制按钮，避免值守期间人工操作浏览器外壳。
-   */
-  kioskMode?: boolean;
 }
 
 export interface BrowserSession {
@@ -218,12 +213,9 @@ async function tryConnectExistingBrowser(
 }
 
 /**
- * 通过 CDP 调整已存在的浏览器窗口（兼容复用会话/外部 CDP 场景）
+ * 通过 CDP 将已存在的浏览器窗口最大化（兼容复用会话/外部 CDP 场景）
  */
-async function setBrowserWindowState(
-  page: Page,
-  windowState: 'maximized' | 'fullscreen'
-): Promise<void> {
+async function maximizeBrowserWindow(page: Page): Promise<void> {
   try {
     const context = typeof page.context === 'function' ? page.context() : null;
     if (!context || typeof context.newCDPSession !== 'function') return;
@@ -233,13 +225,13 @@ async function setBrowserWindowState(
       const { windowId } = await cdp.send('Browser.getWindowForTarget');
       await cdp.send('Browser.setWindowBounds', {
         windowId,
-        bounds: { windowState },
+        bounds: { windowState: 'maximized' },
       });
     } finally {
       await cdp.detach().catch(() => {});
     }
   } catch {
-    // 窗口状态调整失败不阻断值守启动
+    // 最大化失败不阻断值守启动
   }
 }
 
@@ -264,10 +256,8 @@ export async function createPersistentBrowserSession(
         } catch {
           // 忽略前台激活异常
         }
-        if (options.kioskMode) {
-          await setBrowserWindowState(existingSession.page, 'fullscreen');
-        } else if (options.startMaximized) {
-          await setBrowserWindowState(existingSession.page, 'maximized');
+        if (options.startMaximized) {
+          await maximizeBrowserWindow(existingSession.page);
         }
       }
       return existingSession;
@@ -283,10 +273,8 @@ export async function createPersistentBrowserSession(
       } catch {
         // 忽略前台激活异常
       }
-      if (options.kioskMode) {
-        await setBrowserWindowState(restoredPage, 'fullscreen');
-      } else if (options.startMaximized) {
-        await setBrowserWindowState(restoredPage, 'maximized');
+      if (options.startMaximized) {
+        await maximizeBrowserWindow(restoredPage);
       }
     }
 
@@ -305,10 +293,8 @@ export async function createPersistentBrowserSession(
       } catch {
         // 忽略前台激活异常
       }
-      if (options.kioskMode) {
-        await setBrowserWindowState(cdpSession.page, 'fullscreen');
-      } else if (options.startMaximized) {
-        await setBrowserWindowState(cdpSession.page, 'maximized');
+      if (options.startMaximized) {
+        await maximizeBrowserWindow(cdpSession.page);
       }
     }
 
@@ -352,20 +338,14 @@ export async function createPersistentBrowserSession(
     releaseProfileLocks(profileDir);
   }
 
-  const shouldUseKiosk = Boolean(options.kioskMode) && !isHeadless;
-  const shouldStartMaximized = Boolean(options.startMaximized) && !isHeadless && !shouldUseKiosk;
+  const shouldStartMaximized = Boolean(options.startMaximized) && !isHeadless;
   const launchArgs = getStealthLaunchArgs();
-  if (shouldUseKiosk || shouldStartMaximized) {
-    // --window-size 会覆盖窗口启动参数，二者同时存在时需移除固定窗口尺寸
+  if (shouldStartMaximized) {
+    // --window-size 会覆盖 --start-maximized，二者同时存在时需移除固定窗口尺寸
     const windowSizeIndex = launchArgs.findIndex((arg) => arg.startsWith('--window-size='));
     if (windowSizeIndex >= 0) {
       launchArgs.splice(windowSizeIndex, 1);
     }
-  }
-  if (shouldUseKiosk) {
-    // Kiosk 全屏且隐藏标签栏/地址栏/窗口控制按钮，值守期间无法通过浏览器外壳切换页面
-    launchArgs.push('--kiosk');
-  } else if (shouldStartMaximized) {
     launchArgs.push('--start-maximized');
   }
   launchArgs.push(`--remote-debugging-port=${debugPort}`);
@@ -402,11 +382,8 @@ export async function createPersistentBrowserSession(
     } catch {
       // 忽略前台激活异常
     }
-    if (shouldUseKiosk) {
-      // 双保险：部分 Chrome 版本会忽略 --kiosk，再通过 CDP 置为全屏
-      await setBrowserWindowState(page, 'fullscreen');
-    } else if (shouldStartMaximized) {
-      await setBrowserWindowState(page, 'maximized');
+    if (shouldStartMaximized) {
+      await maximizeBrowserWindow(page);
     }
     await ensureVisualTrackerInjected(page);
   }

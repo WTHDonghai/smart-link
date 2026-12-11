@@ -102,65 +102,6 @@ describe('browserManager', () => {
     await session.close();
   });
 
-  it('should launch duty browser in kiosk mode and remove fixed window size', async () => {
-    const mockContext = createMockContext();
-    vi.mocked(chromium.launchPersistentContext).mockResolvedValue(mockContext as unknown as never);
-
-    const session = await createPersistentBrowserSession({
-      channelCode: 'MEITUAN',
-      headless: false,
-      startMaximized: true,
-      kioskMode: true,
-    });
-
-    const [, calledOptions] = vi.mocked(chromium.launchPersistentContext).mock.calls[0];
-    const args = (calledOptions?.args || []) as string[];
-    expect(args).toContain('--kiosk');
-    expect(args).not.toContain('--start-maximized');
-    expect(args.some((arg) => arg.startsWith('--window-size='))).toBe(false);
-
-    await session.close();
-  });
-
-  it('should switch a reused browser window to fullscreen when kiosk mode is requested', async () => {
-    const send = vi.fn().mockImplementation(async (method: string) => {
-      if (method === 'Browser.getWindowForTarget') return { windowId: 43 };
-      return {};
-    });
-    const detach = vi.fn().mockResolvedValue(undefined);
-    const mockPage = {
-      bringToFront: vi.fn().mockResolvedValue(undefined),
-      evaluate: vi.fn().mockResolvedValue(undefined),
-      isClosed: vi.fn().mockReturnValue(false),
-      context: () => ({
-        newCDPSession: vi.fn().mockResolvedValue({ send, detach }),
-      }),
-    };
-    const mockContext = {
-      addInitScript: vi.fn().mockResolvedValue(undefined),
-      pages: vi.fn().mockReturnValue([mockPage]),
-      newPage: vi.fn().mockResolvedValue(mockPage),
-      close: vi.fn().mockResolvedValue(undefined),
-      on: vi.fn(),
-    };
-    vi.mocked(chromium.launchPersistentContext).mockResolvedValue(mockContext as unknown as never);
-
-    const session = await createPersistentBrowserSession({ channelCode: 'MEITUAN', headless: false });
-    const reusedSession = await createPersistentBrowserSession({
-      channelCode: 'MEITUAN',
-      headless: false,
-      kioskMode: true,
-    });
-
-    expect(reusedSession).toBe(session);
-    expect(send).toHaveBeenCalledWith('Browser.setWindowBounds', {
-      windowId: 43,
-      bounds: { windowState: 'fullscreen' },
-    });
-
-    await session.close();
-  });
-
   it('should maximize a reused browser window via CDP when startMaximized is requested later', async () => {
     const send = vi.fn().mockImplementation(async (method: string) => {
       if (method === 'Browser.getWindowForTarget') return { windowId: 42 };
