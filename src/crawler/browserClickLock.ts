@@ -6,6 +6,10 @@ const CLICK_LOCK_STATE_KEY = `__sl_click_lock_${Math.random().toString(36).slice
 interface BrowserClickLockState {
   locked: boolean;
   bypassDepth: number;
+  /** 把锁状态同步到页面视觉表现（禁用 hover/指针样式）；由锁脚本在同一 state 上挂载。 */
+  syncVisualState?: () => void;
+  /** 已注入的构造样式表；同一 document 内重复安装时复用，避免叠加规则。 */
+  visualStyleSheet?: CSSStyleSheet;
 }
 
 interface BrowserClickLockScriptOptions {
@@ -19,6 +23,7 @@ interface BrowserClickLockScriptOptions {
  * 值守运行期间默认锁定，仅放行由 `withBrowserClickUnlocked` 包裹的自动化点击，
  * 避免操作人员在值守浏览器中误点导致页面状态被改变或遮挡自动化操作。
  * 通过捕获阶段拦截 pointer/mouse/touch 类事件，不依赖页面自身的事件处理能力。
+ * 同一锁状态同时驱动页面视觉禁用（无 hover 高亮，光标显示禁用态），让禁用状态对操作人员可见。
  */
 export function installBrowserClickLockScript(options: BrowserClickLockScriptOptions): void {
   const { stateKey, locked } = options;
@@ -33,7 +38,19 @@ export function installBrowserClickLockScript(options: BrowserClickLockScriptOpt
   }
 
   const target = window as unknown as Record<string, BrowserClickLockState | undefined>;
+  const visualClass = `${stateKey}-visual`;
   let state = target[stateKey];
+
+  const syncVisualState = (): void => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    if (!root) return;
+    if (state?.locked && state.bypassDepth === 0) {
+      root.classList.add(visualClass);
+    } else {
+      root.classList.remove(visualClass);
+    }
+  };
 
   if (!state) {
     state = { locked, bypassDepth: 0 };
@@ -62,10 +79,29 @@ export function installBrowserClickLockScript(options: BrowserClickLockScriptOpt
     for (const eventType of blockedEvents) {
       window.addEventListener(eventType, blockUserClick, { capture: true, passive: false });
     }
-    return;
   }
 
   state.locked = locked;
+  state.syncVisualState = syncVisualState;
+
+  // 视觉层复用同一把锁的状态：锁定期间禁用指针命中，页面不会触发 :hover 高亮；
+  // 光标统一显示 not-allowed，明确告知操作人员当前页面不可点击。
+  // 保留 body/iframe 的文档级滚动能力，避免值守页面完全无法滚动观察。
+  // 自动化点击通过 bypassDepth 临时解除，解锁后恢复页面原始指针表现。
+  // 使用构造样式表而不是 <style>，避免平台页面的 CSP style-src 将注入规则拦截。
+  if (typeof document !== 'undefined' && typeof CSSStyleSheet !== 'undefined') {
+    if (!state.visualStyleSheet) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(
+        `html.${visualClass} * { pointer-events: none !important; cursor: not-allowed !important; }
+         html.${visualClass} body, html.${visualClass} iframe { pointer-events: auto !important; }`
+      );
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      state.visualStyleSheet = sheet;
+    }
+  }
+
+  syncVisualState();
 }
 
 /** 收集当前页面及其全部子 frame；Playwright 的 Page 与 Frame 均支持 evaluate。 */
@@ -156,7 +192,10 @@ export async function setBrowserClickLocked(page: Page, locked: boolean): Promis
                 string,
                 BrowserClickLockState | undefined
               >)[options.stateKey];
-              if (state) state.locked = options.locked;
+              if (state) {
+                state.locked = options.locked;
+                state.syncVisualState?.();
+              }
             },
             { stateKey: CLICK_LOCK_STATE_KEY, locked }
           )
@@ -186,6 +225,7 @@ async function changeBypassDepth(page: Page, delta: number): Promise<void> {
               >)[options.stateKey];
               if (!state) return;
               state.bypassDepth = Math.max(0, state.bypassDepth + options.depthDelta);
+              state.syncVisualState?.();
             },
             { stateKey: CLICK_LOCK_STATE_KEY, depthDelta: delta }
           )

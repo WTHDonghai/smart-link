@@ -85,6 +85,89 @@ describe('browserClickLock', () => {
     expect(bypassDepths).toEqual([1, -1]);
   });
 
+  it('should expose the disabled visual state only while the lock is active', () => {
+    const testStateKey = '__test_click_lock_visual__';
+    const visualClass = `${testStateKey}-visual`;
+    const rootClasses = new Set<string>();
+    const fakeDocument = {
+      documentElement: {
+        classList: {
+          add: (name: string) => rootClasses.add(name),
+          remove: (name: string) => rootClasses.delete(name),
+        },
+      },
+      adoptedStyleSheets: [] as Array<{ cssText: string }>,
+    };
+    const target = window as unknown as Record<string, unknown>;
+    const originalAddEventListener = target.addEventListener;
+    const originalLocation = target.location;
+    const originalState = target[testStateKey];
+
+    class FakeCSSStyleSheet {
+      cssText = '';
+      replaceSync(text: string): void {
+        this.cssText = text;
+      }
+    }
+
+    target.addEventListener = vi.fn();
+    target.location = { href: 'https://eb.meituan.com/order/list' };
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('CSSStyleSheet', FakeCSSStyleSheet);
+
+    try {
+      installBrowserClickLockScript({ stateKey: testStateKey, locked: true });
+
+      expect(fakeDocument.adoptedStyleSheets).toHaveLength(1);
+      expect(fakeDocument.adoptedStyleSheets[0].cssText).toContain(
+        'pointer-events: none !important'
+      );
+      expect(fakeDocument.adoptedStyleSheets[0].cssText).toContain('cursor: not-allowed !important');
+      expect(fakeDocument.adoptedStyleSheets[0].cssText).toContain(
+        `html.${visualClass} body, html.${visualClass} iframe { pointer-events: auto !important; }`
+      );
+      expect(rootClasses.has(visualClass)).toBe(true);
+
+      installBrowserClickLockScript({ stateKey: testStateKey, locked: true });
+      expect(fakeDocument.adoptedStyleSheets).toHaveLength(1);
+
+      const state = (target as Record<string, unknown>)[testStateKey] as {
+        locked: boolean;
+        bypassDepth: number;
+        syncVisualState: () => void;
+      };
+
+      state.locked = false;
+      state.syncVisualState();
+      expect(rootClasses.has(visualClass)).toBe(false);
+
+      state.locked = true;
+      state.bypassDepth = 1;
+      state.syncVisualState();
+      expect(rootClasses.has(visualClass)).toBe(false);
+
+      state.bypassDepth = 0;
+      state.syncVisualState();
+      expect(rootClasses.has(visualClass)).toBe(true);
+    } finally {
+      if (originalAddEventListener === undefined) {
+        delete target.addEventListener;
+      } else {
+        target.addEventListener = originalAddEventListener;
+      }
+      if (originalLocation === undefined) {
+        delete target.location;
+      } else {
+        target.location = originalLocation;
+      }
+      if (originalState === undefined) {
+        delete target[testStateKey];
+      } else {
+        target[testStateKey] = originalState;
+      }
+    }
+  });
+
   it('should block trusted-like user clicks while locked and allow them inside bypass depth', () => {
     const listeners = new Map<string, EventListener>();
     const target = window as unknown as Record<string, unknown>;
