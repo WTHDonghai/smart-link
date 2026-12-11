@@ -11,7 +11,85 @@
 ### 1.1 系统定位
 本方案是 Smart Link 订单守护系统中美团渠道的核心执行链路。系统在 Electron 桌面端主进程中通过 Playwright 驱动美团商家中心后台（E-booking），实现待处理订单的自动化采集、同页详情提取、中台入单编排与确认号回填。
 
-### 1.2 核心设计原则
+### 1.2 订单值守整体流程概览
+
+订单值守以「**启动就绪 → 主动巡检 / 领任务 → 路由执行 → 统一回执与异常闭环**」为主线持续循环：客户端负责在真实浏览器中完成列表扫描、详情抓取、入单提交、确认号回填与退单确认，中台负责任务排队、PMS 落单生成确认号及失败重试编排。
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, -apple-system, Segoe UI, sans-serif", "fontSize": "13px", "primaryColor": "#ffffff", "primaryTextColor": "#0b1c30", "primaryBorderColor": "#cbd5e1", "lineColor": "#94a3b8", "clusterBkg": "#f8f9ff", "clusterBorder": "#dce9ff", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "basis", "htmlLabels": true, "nodeSpacing": 45, "rankSpacing": 55, "padding": 12}}}%%
+flowchart TD
+    subgraph S1["一、启动值守与工位就绪"]
+        Start["启动渠道值守<br/>（手动开启 / 应用重启自恢复）"] --> Browser["唤起前台浏览器进入美团订单页<br/>（页面就绪门禁 / 商旅分流联动 MEITUANBIZ）"]
+        Browser --> Station["注册中台工位身份 & 上报值守渠道<br/>（开启定时心跳维持在线）"]
+        Station --> Bootstrap["启动即时主动巡检<br/>扫描待确认订单并批量建单<br/>（POST /toolkit/toolbox/tasks）"]
+        Station --> ClaimStart["进入任务认领长轮询"]
+    end
+
+    subgraph S2["二、任务领取与前置校验"]
+        ClaimStart --> Claim["从中台领取任务<br/>（POST /toolkit/toolbox/task-claims）"]
+        Claim --> HasTask{"是否领到任务?"}
+        HasTask -->|"无任务"| IdleWait["空闲态随机退避休眠（IDLE）"] --> Claim
+        HasTask -->|"领到任务"| PreCheck{"前置校验<br/>协议合规 / 渠道运行中 / 能力支持?"}
+        PreCheck -->|"不通过"| Reject["直接拒单并回报 FAIL"] --> Claim
+        PreCheck -->|"通过"| Dispatch{"按任务类型分发执行"}
+    end
+
+    subgraph S3["三、四类核心任务执行（Playwright + 权威网络 JSON）"]
+        Dispatch -->|"OTA_COLLECT_ORDER<br/>采集待处理订单"| Collect["请求合并 & 3s 防抖刷新待确认列表<br/>拦截列表 JSON 响应并清洗"]
+        Collect --> FoundOrder{"发现待处理订单?"}
+        FoundOrder -->|"无（VERIFIED_EMPTY）"| Report
+        FoundOrder -->|"有（FOUND）"| CreateDownstream["批量向中台创建下游任务<br/>（POST /toolkit/toolbox/tasks）<br/>新单 → OTA_IMPORT_ORDER<br/>退单 → OTA_CANCEL_ORDER"] --> Report
+
+        Dispatch -->|"OTA_IMPORT_ORDER<br/>抓详情并入单"| Import1["定位订单卡片并点击加载详情<br/>拦截权威详情 JSON + 敏感姓名/手机解密"]
+        Import1 --> Import2["协议清洗 & 拉取备注模板渲染<br/>Fail-Fast 校验关键字段与防掩码残留"]
+        Import2 --> Import3["调用中台入单接口<br/>（POST /toolkit/orders/import）<br/>中台落单 PMS 后异步下发确认号回填任务"] --> Report
+
+        Dispatch -->|"OTA_CONFIRM_IMPORT<br/>确认号回填与接单"| Confirm1["校验回填开关与确认号入参<br/>定位卡片 → 点击「接受」唤起弹窗"]
+        Confirm1 --> Confirm2["防串单核对 + 填号读回校验<br/>点击提交并拦截权威网络响应确认"] --> Report
+
+        Dispatch -->|"OTA_CANCEL_ORDER /<br/>OTA_CONFIRM_CANCEL"| Cancel["定位取消订单卡片<br/>执行取消确认（「我已知晓」）"] --> Report
+    end
+
+    subgraph S4["四、统一回执与异常熔断闭环"]
+        Report["组装结果并回执中台<br/>（PUT /toolkit/toolbox/tasks/:id/result）<br/>透传 errorCode 与 retryable"] --> Outcome{"执行结果?"}
+        Outcome -->|"SUCCESS"| Claim
+        Outcome -->|"FAIL（瞬态异常 retryable=true）"| Retry["中台按策略自动重推<br/>前端静默不弹窗打扰"] --> Claim
+        Outcome -->|"FAIL（业务终态 retryable=false）"| Terminal["停止自动重试 + 旁路异常诊断<br/>UI 边缘触发友好 Toast 提醒人工核对"] --> Claim
+        Outcome -->|"命中风控 / 浏览器会话断开"| Degraded["渠道降级为 DEGRADED<br/>保持浏览器可见并提示人工介入"] --> Manual["人工完成验证或重新开启值守<br/>复检通过恢复 RUNNING"] --> Claim
+    end
+
+    classDef entry fill:#eff4ff,stroke:#004ac6,stroke-width:1.5px,color:#003da6
+    classDef step fill:#ffffff,stroke:#cbd5e1,stroke-width:1px,color:#0b1c30
+    classDef api fill:#faf5ff,stroke:#9333ea,stroke-width:1px,color:#6b21a8
+    classDef decision fill:#f1f5f9,stroke:#64748b,stroke-width:1px,color:#334155
+    classDef warn fill:#fffbeb,stroke:#d97706,stroke-width:1.5px,color:#92400e
+    classDef fail fill:#fff1f2,stroke:#e11d48,stroke-width:1.5px,color:#be123c
+
+    class Start entry
+    class Browser,Station,ClaimStart,Claim,IdleWait,Collect,Import1,Import2,Confirm1,Confirm2,Cancel step
+    class Bootstrap,CreateDownstream,Import3,Report api
+    class HasTask,PreCheck,Dispatch,FoundOrder,Outcome decision
+    class Retry,Degraded,Manual warn
+    class Reject,Terminal fail
+
+    linkStyle default stroke:#94a3b8,stroke-width:1.5px
+    linkStyle 9,30,32 stroke:#e11d48,stroke-width:1.5px
+    linkStyle 27 stroke:#059669,stroke-width:2px
+    linkStyle 28 stroke:#d97706,stroke-width:1.5px
+```
+
+> **图例**：蓝色 = 启动入口 · 白色 = 页面交互步骤 · 紫色 = 中台接口调用 · 灰色菱形 = 判定分支 · 绿色连线 = 成功回执 · 琥珀 = 自动重试 / 人工介入 · 红色 = 拒单与终态失败
+
+| 阶段 | 核心任务 / 接口 | 做了什么 | 流转去向 |
+| :--- | :--- | :--- | :--- |
+| **1. 启动就绪** | `startDuty` / 工位注册与心跳 | 唤起美团后台浏览器、同步值守状态，并立即执行首轮主动巡检补漏 | 进入持续任务认领循环 |
+| **2. 任务领取** | `POST /toolkit/toolbox/task-claims` | 轮询领取中台下发任务，完成协议与渠道状态前置校验 | 校验通过按 `msgType` 分发；异常直接拒单 |
+| **3. 订单采集** | `OTA_COLLECT_ORDER` | 防抖刷新待确认列表、拦截权威 JSON，识别新单与退单 | 批量调 `POST /toolkit/toolbox/tasks` 生成入单/退单任务 |
+| **4. 详情入单** | `OTA_IMPORT_ORDER` | 抓权威详情 JSON、按需解密客人信息、渲染备注并调 `POST /toolkit/orders/import` | 中台落单至 PMS 并生成确认号，随后下发回填任务 |
+| **5. 确认/退单** | `OTA_CONFIRM_IMPORT` / `OTA_CANCEL_ORDER` | 弹窗填确认号（防串单 + 读回校验）并提交，或确认退单「我已知晓」 | 完成后回报中台，单笔订单值守闭环 |
+| **6. 回执与保护** | `PUT /toolkit/toolbox/tasks/:id/result` | 统一上报 `SUCCESS/FAIL` 及 `retryable`；区分自动重试、终态告警与风控降级 `DEGRADED` | 正常继续领下一任务；风控/断会话等待人工恢复 |
+
+### 1.3 核心设计原则
 
 1. **权威网络响应为唯一数据源 (Network Authority & Zero DOM Data Extraction)**：
    - 订单列表数据与订单详情数据**必须 100% 来源于美团后台网络请求（JSON 响应）**；
@@ -106,38 +184,39 @@ src/store/slices/
 ### 2.3 核心数据流向图
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, -apple-system, Segoe UI, sans-serif", "fontSize": "13px", "primaryColor": "#ffffff", "primaryTextColor": "#0b1c30", "primaryBorderColor": "#cbd5e1", "lineColor": "#94a3b8", "clusterBkg": "#f8f9ff", "clusterBorder": "#dce9ff", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "basis", "htmlLabels": true, "nodeSpacing": 40, "rankSpacing": 55, "padding": 12}}}%%
 flowchart TD
     subgraph Engine["主进程任务调度引擎 (dutyOrchestrationEngine.ts)"]
-      E1["从中台认领任务 (GET /tasks/claim)"] --> E2["调用 dispatchDutyTask(task, runner)"]
-      E3["向中台报告任务结果 (PUT /tasks/id/result)"] <-- E2
+      E1["从中台认领任务<br/>(GET /tasks/claim)"] --> E2["调用 dispatchDutyTask(task, runner)"]
+      E2 --> E3["向中台报告任务结果<br/>(PUT /tasks/id/result)"]
     end
 
     subgraph Dispatcher["通用任务编排层 (dutyTaskDispatcher.ts)"]
-      D1["分发任务类型"]
-      D2["OTA_COLLECT_ORDER -> runner.collectUnhandledOrders()"]
-      D3["OTA_IMPORT_ORDER -> runner.inspectOrderDetail(orderId)"]
-      D4["对齐统一协议 -> 拉取模板 -> 渲染备注 -> 调用中台 importToolkitOrder"]
-      D6["OTA_CONFIRM_IMPORT -> runner.confirmImport(confirmNo, orderId)"]
-      D7["捕获异常: 提取 err.errorCode 与 err.retryable 完整透传"]
-      
+      D1{"分发任务类型"}
+      D2["OTA_COLLECT_ORDER<br/>→ runner.collectUnhandledOrders()"]
+      D3["OTA_IMPORT_ORDER<br/>→ runner.inspectOrderDetail(orderId)"]
+      D4["对齐统一协议 → 拉取模板 → 渲染备注<br/>→ 调用中台 importToolkitOrder"]
+      D6["OTA_CONFIRM_IMPORT<br/>→ runner.confirmImport(confirmNo, orderId)"]
+      D7["捕获异常<br/>提取 err.errorCode 与 err.retryable 完整透传"]
+
       D1 --> D2
       D1 --> D3
       D3 --> D4
       D1 --> D6
-      D2 -.->|异常| D7
-      D3 -.->|异常| D7
-      D6 -.->|异常| D7
+      D2 -.->|"异常"| D7
+      D3 -.->|"异常"| D7
+      D6 -.->|"异常"| D7
       D7 --> E3
     end
 
     subgraph MeituanRunner["美团门面执行器与子模块 (channels/meituan/)"]
-      R_Gate["meituanListCollector: 在途合并门禁 (In-flight Coalescing)"]
-      R0["BaseChannelDutyRunner: 单页面任务互斥锁 (runWithMutex)"]
-      R1["meituanListCollector: Tab 切换 -> 网络屏障 -> 待确认列表拦截"]
-      R2["meituanCardLocator & meituanDetailInspector: 预注册监听 -> 卡片激活 -> 详情拦截 -> 智能解密"]
-      R3["meituanActionExecutor: 头部接受 -> MTD 弹窗回填校验 -> 提交闭环"]
-      R_Guard["meituanRiskGuard & meituanModalGuard: Yoda 风控拦截 & 提示弹窗自动穿透"]
-      
+      R_Gate["meituanListCollector<br/>在途合并门禁 (In-flight Coalescing)"]
+      R0["BaseChannelDutyRunner<br/>单页面任务互斥锁 (runWithMutex)"]
+      R1["meituanListCollector<br/>Tab 切换 → 网络屏障 → 待确认列表拦截"]
+      R2["meituanCardLocator & meituanDetailInspector<br/>预注册监听 → 卡片激活 → 详情拦截 → 智能解密"]
+      R3["meituanActionExecutor<br/>头部接受 → MTD 弹窗回填校验 → 提交闭环"]
+      R_Guard["meituanRiskGuard & meituanModalGuard<br/>Yoda 风控拦截 & 提示弹窗自动穿透"]
+
       R_Gate --> R0
       R0 --> R1
       R0 --> R2
@@ -146,20 +225,39 @@ flowchart TD
     end
 
     subgraph Parsers["纯函数解析层 (meituanOrderParsers.ts)"]
-      P1["parseMeituanOrderListResponse() -> 提取待处理订单概要"]
-      P2["parseMeituanOrderDetailResponse() -> 提取详情字段"]
-      P3["parseMeituanSensitiveResponse() -> 提取真实姓名与手机号"]
+      P1["parseMeituanOrderListResponse()<br/>提取待处理订单概要"]
+      P2["parseMeituanOrderDetailResponse()<br/>提取详情字段"]
+      P3["parseMeituanSensitiveResponse()<br/>提取真实姓名与手机号"]
     end
 
-
-    R1 -->|拦截 JSON| P1
-    R2 -->|拦截 JSON| P2
-    R2 -->|拦截 JSON| P3
+    R1 -->|"拦截 JSON"| P1
+    R2 -->|"拦截 JSON"| P2
+    R2 -->|"拦截 JSON"| P3
     E2 --> D1
     D2 --> R_Gate
     D3 --> R0
-    D5 --> R4
     D6 --> R0
+
+    classDef entry fill:#eff4ff,stroke:#004ac6,stroke-width:1.5px,color:#003da6
+    classDef step fill:#ffffff,stroke:#cbd5e1,stroke-width:1px,color:#0b1c30
+    classDef automation fill:#faf5ff,stroke:#9333ea,stroke-width:1px,color:#6b21a8
+    classDef decision fill:#f1f5f9,stroke:#64748b,stroke-width:1px,color:#334155
+    classDef pure fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#047857
+    classDef guard fill:#fffbeb,stroke:#d97706,stroke-width:1.5px,color:#92400e
+    classDef fail fill:#fff1f2,stroke:#e11d48,stroke-width:1.5px,color:#be123c
+
+    class E1,E2,E3 entry
+    class D2,D3,D4,D6 step
+    class D1 decision
+    class D7 fail
+    class R_Gate,R0,R1,R2,R3 automation
+    class R_Guard guard
+    class P1,P2,P3 pure
+
+    linkStyle default stroke:#94a3b8,stroke-width:1.5px
+    linkStyle 6,7,8,9 stroke:#e11d48,stroke-width:1.5px
+    linkStyle 14 stroke:#d97706,stroke-width:1.5px
+    linkStyle 15,16,17 stroke:#059669,stroke-width:1.5px
 ```
 
 ---
@@ -240,30 +338,47 @@ flowchart TD
 #### 执行流程图
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, -apple-system, Segoe UI, sans-serif", "fontSize": "13px", "primaryColor": "#ffffff", "primaryTextColor": "#0b1c30", "primaryBorderColor": "#cbd5e1", "lineColor": "#94a3b8", "clusterBkg": "#f8f9ff", "clusterBorder": "#dce9ff", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "basis", "htmlLabels": true, "nodeSpacing": 45, "rankSpacing": 50, "padding": 12}}}%%
 flowchart TD
-    Start["开始确认号回填 confirmImport(confirmNo, otaOrderId)"] --> Step1["定位目标订单卡片 orderCard"]
-    
-    Step1 --> Step2{"检查卡片内确认号输入框\n是否可见就绪?"}
-    
-    Step2 -->|"未展开 / 不可见"| ExpandCard["点击订单卡片或展开按钮\n执行内联展开 (Expand Card)"] --> LocateInput["在 orderCard 范围内定位输入框"]
+    Start["开始确认号回填<br/>confirmImport(confirmNo, otaOrderId)"] --> Step1["定位目标订单卡片 orderCard"]
+
+    Step1 --> Step2{"检查卡片内确认号输入框<br/>是否可见就绪?"}
+
+    Step2 -->|"未展开 / 不可见"| ExpandCard["点击订单卡片或展开按钮<br/>执行内联展开 (Expand Card)"] --> LocateInput["在 orderCard 范围内定位输入框"]
     Step2 -->|"已展开 / 可见 (就绪)"| LocateInput
-    
-    LocateInput --> CheckConflict{"防串单校验:\n输入框当前是否已有值?"}
-    
-    CheckConflict -->|"存在其他非空确认号"| BlockConflict["阻断并抛出 CONFIRM_INPUT_ALREADY_FILLED\n(标记 retryable: false，防止串单)"]
+
+    LocateInput --> CheckConflict{"防串单校验<br/>输入框当前是否已有值?"}
+
+    CheckConflict -->|"存在其他非空确认号"| BlockConflict["阻断并抛出 CONFIRM_INPUT_ALREADY_FILLED<br/>(标记 retryable: false，防止串单)"]
     CheckConflict -->|"与当前 confirmNo 一致"| SkipFill["视为已填入，避免重复输入"]
     CheckConflict -->|"当前值为空"| DoFill["执行 input.fill(confirmNo)"]
-    
-    DoFill --> ReadBackVerify{"立即读回二次校验\ninput.inputValue() === confirmNo ?"}
+
+    DoFill --> ReadBackVerify{"立即读回二次校验<br/>input.inputValue() === confirmNo ?"}
     ReadBackVerify -->|"不一致"| MismatchFail["抛出 CONFIRM_VALUE_MISMATCH 阻断"]
     ReadBackVerify -->|"一致"| ReadyToSubmit
     SkipFill --> ReadyToSubmit["就绪提交"]
-    
-    ReadyToSubmit --> SubmitAction["定位卡片内提交按钮\n注册确认接口网络响应监听\n点击提交按钮"]
-    
+
+    ReadyToSubmit --> SubmitAction["定位卡片内提交按钮<br/>注册确认接口网络响应监听<br/>点击提交按钮"]
+
     SubmitAction --> VerifyRes{"校验提交接口网络响应"}
     VerifyRes -->|"HTTP 200 且业务成功"| Success["回填成功完成 (CONFIRMED)"]
-    VerifyRes -->|"超时 / HTTP错误 / 业务失败"| FailFast["抛出 CONFIRM_RESULT_UNVERIFIED\n标记 FAILED，绝不假装成功"]
+    VerifyRes -->|"超时 / HTTP错误 / 业务失败"| FailFast["抛出 CONFIRM_RESULT_UNVERIFIED<br/>标记 FAILED，绝不假装成功"]
+
+    classDef entry fill:#eff4ff,stroke:#004ac6,stroke-width:1.5px,color:#003da6
+    classDef step fill:#ffffff,stroke:#cbd5e1,stroke-width:1px,color:#0b1c30
+    classDef decision fill:#f1f5f9,stroke:#64748b,stroke-width:1px,color:#334155
+    classDef ok fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#047857
+    classDef fail fill:#fff1f2,stroke:#e11d48,stroke-width:1.5px,color:#be123c
+
+    class Start entry
+    class Step1,ExpandCard,LocateInput,SkipFill,DoFill,ReadyToSubmit,SubmitAction step
+    class Step2,CheckConflict,ReadBackVerify,VerifyRes decision
+    class Success ok
+    class BlockConflict,MismatchFail,FailFast fail
+
+    linkStyle default stroke:#94a3b8,stroke-width:1.5px
+    linkStyle 6,10,16 stroke:#e11d48,stroke-width:1.5px
+    linkStyle 15 stroke:#059669,stroke-width:2px
 ```
 
 #### 关键约束
