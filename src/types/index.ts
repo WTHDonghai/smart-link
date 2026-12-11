@@ -436,6 +436,7 @@ export interface ToolkitOrder {
   };
   status: ToolkitOrderStatus;
   orderType?: ToolkitOrderType;
+  /** 搬单时间：由中台订单列表真实响应字段 importTime 归一化而来 */
   createdTime?: string;
   errorMessage?: string;
   pmsOrderId?: string;

@@ -95,7 +95,7 @@ src/
 ## 4. 关键接口与数据契约
 
 ### 4.1 Toolkit 订单管理接口 (由渲染层调用)
-- 列表查询：`GET /${TOOLKIT_MODULE}/orders`（参数：`current`, `size`, `unitId`, `otaChannel`, `status`, `orderType`, `otaOrderId`, `contactName`, `createdStart`, `createdEnd`, `showAll: true`）
+- 列表查询：`GET /${TOOLKIT_MODULE}/orders`（参数：`current`, `size`, `unitId`, `otaChannel`, `status`, `orderType`, `otaOrderId`, `contactName`, `createTimeStart`, `createTimeEnd`, `showAll: true`；响应中订单创建时间字段为 `importTime`）
 - 指标统计：`GET /${TOOLKIT_MODULE}/orders/statistics`（返回：`todayTotal`, `pendingCount`, `successCount`, `failedCount`）
 - 订单详情：`GET /${TOOLKIT_MODULE}/orders/:id`
 - 订单编辑保存：`PUT /${TOOLKIT_MODULE}/orders/:id`（仅保存编辑修改草稿，不触发 PMS 导入）

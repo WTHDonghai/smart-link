@@ -58,7 +58,7 @@ describe('toolkitOrderApi', () => {
         },
         status: 'FAILED',
         orderType: 'new',
-        createdTime: '2026-09-17 10:30:00',
+        importTime: '2026-09-17 10:30:00',
         errorMessage: '房型未映射',
       };
 
@@ -79,12 +79,12 @@ describe('toolkitOrderApi', () => {
       expect(result.allowedActions).toEqual(['EDIT', 'IMPORT', 'DELETE']);
     });
 
-    it('falls back to type and createdAt when orderType and createdTime are provided under alias keys', () => {
+    it('uses the real order list importTime field for the 搬单时间 column', () => {
       const result = normalizeToolkitOrder({
         id: '2',
         status: 'SUCCESS',
         type: 'modify',
-        createdAt: '2026-09-18 12:00:00',
+        importTime: '2026-09-18 12:00:00',
       });
       expect(result.orderType).toBe('MODIFY');
       expect(result.createdTime).toBe('2026-09-18 12:00:00');
@@ -191,7 +191,7 @@ describe('toolkitOrderApi', () => {
   });
 
   describe('fetchToolkitOrders', () => {
-    it('queries orders with proper query parameters including unitId, otaChannel, status, orderType, otaOrderId, contactName, createdStart and createdEnd', async () => {
+    it('queries orders with proper query parameters including unitId, otaChannel, status, orderType, otaOrderId, contactName, createTimeStart and createTimeEnd', async () => {
       mockRequest.mockResolvedValueOnce({
         records: [
           { id: '1', otaOrderId: 'O1', status: 'FAILED', orderType: 'NEW' },
@@ -226,8 +226,8 @@ describe('toolkitOrderApi', () => {
       expect(urlCalled).toContain('orderType=NEW');
       expect(urlCalled).toContain('otaOrderId=O1');
       expect(urlCalled).toContain('contactName=%E5%BC%A0%E4%B8%89');
-      expect(urlCalled).toContain('createdStart=2026-10-01+00%3A00%3A00');
-      expect(urlCalled).toContain('createdEnd=2026-10-05+23%3A59%3A59');
+      expect(urlCalled).toContain('createTimeStart=2026-10-01+00%3A00%3A00');
+      expect(urlCalled).toContain('createTimeEnd=2026-10-05+23%3A59%3A59');
       expect(urlCalled).toContain('showAll=true');
 
       expect(result.total).toBe(2);

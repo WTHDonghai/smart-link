@@ -58,7 +58,9 @@ export function normalizeToolkitOrder(raw: Record<string, unknown>): ToolkitOrde
   const rawStatus = String(raw.status || 'PENDING').trim().toUpperCase() as ToolkitOrder['status'];
   const rawOrderType = raw.orderType ?? raw.type;
   const normalizedOrderType = rawOrderType ? String(rawOrderType).trim().toUpperCase() : '';
-  const rawCreatedTime = raw.createdTime ?? raw.createdAt ?? raw.transferTime;
+  // GET /toolkit/orders 的真实响应没有 createdTime/createdAt/transferTime，订单创建（搬单）时间字段为 importTime，
+  // 与列表查询参数 createTimeStart/createTimeEnd 同源；按真实字段直取，避免列值恒为空。
+  const rawCreatedTime = raw.importTime;
 
   return {
     id: String(raw.id || raw.orderId || '').trim(),
@@ -217,10 +219,10 @@ export async function fetchToolkitOrders(
     queryParams.set('contactName', normalized.contactName);
   }
   if (normalized.createdStart) {
-    queryParams.set('createdStart', `${normalized.createdStart} 00:00:00`);
+    queryParams.set('createTimeStart', `${normalized.createdStart} 00:00:00`);
   }
   if (normalized.createdEnd) {
-    queryParams.set('createdEnd', `${normalized.createdEnd} 23:59:59`);
+    queryParams.set('createTimeEnd', `${normalized.createdEnd} 23:59:59`);
   }
   queryParams.set('showAll', 'true');
 
