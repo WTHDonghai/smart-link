@@ -24,7 +24,7 @@ function buildFakePage(frames: FakeFrame[], pageUrl = 'https://ota.example.com/o
 
 function frameWithDialogs(
   frameUrl: string,
-  dialogs: DutyPageDialogObservation[],
+  dialogs: Array<Omit<DutyPageDialogObservation, 'frameUrl'>>,
   options?: { fail?: Error; isMain?: boolean }
 ): FakeFrame {
   return {
@@ -40,6 +40,9 @@ function frameWithDialogs(
           title: dialog.title,
           bodyText: dialog.bodyText,
           buttons: dialog.buttons,
+          className: dialog.className,
+          imageOnly: dialog.imageOnly,
+          hasCloseIcon: dialog.hasCloseIcon,
         }))
       );
     },
@@ -51,11 +54,13 @@ describe('observeDutyPage 观察编排', () => {
     const page = buildFakePage([
       frameWithDialogs('https://ota.example.com/orders', [
         {
-          frameUrl: '',
           role: 'dialog',
           title: '系统公告',
           bodyText: `${'很长的公告内容'.repeat(60)} 联系电话 13812345678`,
           buttons: ['我知道了', '查看详情', '确定', '取消', '关闭', '稍后', '不再提示', '好的', '知道了', '刷新', '第11个按钮'],
+          className: '',
+          imageOnly: false,
+          hasCloseIcon: false,
         },
       ]),
     ]);
@@ -97,5 +102,35 @@ describe('observeDutyPage 观察编排', () => {
     const observation = await observeDutyPage(page);
     expect(observation.visibleTextExcerpt).toBe('');
     expect(observation.note).toContain('主 frame 文本提取失败');
+  });
+
+  it('结构线索透传:纯图片推广弹窗的容器 class、纯图片标记与关闭图标标记原样进入观察结果', async () => {
+    const page = buildFakePage([
+      frameWithDialogs('https://ota.example.com/orders', [
+        {
+          role: 'mtd-react-modal vina-push-resource-modal-container',
+          title: '',
+          bodyText: '',
+          buttons: [],
+          className: 'mtd-react-modal vina-push-resource-modal-container vina-push-resource-modal-fixedSize',
+          imageOnly: true,
+          hasCloseIcon: true,
+        },
+      ]),
+    ]);
+
+    const observation = await observeDutyPage(page);
+
+    expect(observation.dialogs).toHaveLength(1);
+    // 下游策略靠这三个结构线索识别无文字弹窗,必须逐字段如实透传
+    expect(observation.dialogs[0].className).toBe(
+      'mtd-react-modal vina-push-resource-modal-container vina-push-resource-modal-fixedSize'
+    );
+    expect(observation.dialogs[0].imageOnly).toBe(true);
+    expect(observation.dialogs[0].hasCloseIcon).toBe(true);
+    // 文字线索全空(纯图片),不得被填充占位标题
+    expect(observation.dialogs[0].title).toBe('');
+    expect(observation.dialogs[0].bodyText).toBe('');
+    expect(observation.dialogs[0].buttons).toEqual([]);
   });
 });

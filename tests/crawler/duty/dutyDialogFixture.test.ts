@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type Frame, type Page } from 'playwright';
 import { observeDutyPage } from '../../../src/crawler/duty/dutyPageObserver';
 import {
   startDutyDialogFixtureServer,
@@ -93,5 +93,68 @@ describe('dutyDialogFixture 基建验证(真实浏览器 + 真实观察器)', ()
     const after = await observeDutyPage(page);
     expect(after.dialogs).toHaveLength(1);
     expect(after.dialogs[0].title).toBe('系统公告');
+  });
+
+  /** 取承载业务内容的 frame(推广场景在子 iframe 内,其余场景即主 frame) */
+  const businessFrame = (): Frame => {
+    const child = page.frames().find((frame) => frame !== page.mainFrame());
+    return child ?? page.mainFrame();
+  };
+
+  it('promo 场景:子 iframe 内的纯图片推广弹窗可被观察器识别,并带出三个结构线索', async () => {
+    await page.goto(fixture.urlFor('promo'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+
+    const observation = await observeDutyPage(page);
+
+    // 关键:弹窗位于子 iframe,观察必须跨 frame 命中(主 frame 内没有任何弹窗)
+    const mainFrameDialogs = observation.dialogs.filter((dialog) => dialog.frameUrl === page.url());
+    expect(mainFrameDialogs).toHaveLength(0);
+    expect(observation.dialogs).toHaveLength(1);
+
+    const [dialog] = observation.dialogs;
+    expect(dialog.frameUrl).toContain('/promo-frame');
+    // 文字线索全空:这正是旧策略无法处置它的原因
+    expect(dialog.title).toBe('');
+    expect(dialog.bodyText).toBe('');
+    expect(dialog.buttons).toEqual([]);
+    // 三个结构线索如实带出,供策略层做结构白名单裁决
+    expect(dialog.className).toContain('mtd-react-modal');
+    expect(dialog.className).toContain('vina-push-resource-modal-container');
+    expect(dialog.imageOnly).toBe(true);
+    expect(dialog.hasCloseIcon).toBe(true);
+  });
+
+  it('promo 场景:弹窗遮罩真实拦截订单卡片点击(页面步骤确实会失败,恢复链有介入前提)', async () => {
+    await page.goto(fixture.urlFor('promo'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+
+    await expect(
+      businessFrame().locator('li[data-order="ORD-1001"]').click({ timeout: 1200 })
+    ).rejects.toThrow();
+  });
+
+  it('promo 场景:点击右上角关闭图标后弹窗消失,订单卡片恢复可点击', async () => {
+    await page.goto(fixture.urlFor('promo'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+
+    // 关闭按钮内只有图标 <i>,没有可读文字:只能按 class 定位
+    const closeIcon = businessFrame().locator('.mtd-react-modal-close');
+    await expect(closeIcon.innerText()).resolves.toBe('');
+    await closeIcon.click();
+    await page.waitForTimeout(300);
+
+    expect((await observeDutyPage(page)).dialogs).toHaveLength(0);
+    await businessFrame().locator('li[data-order="ORD-1001"]').click({ timeout: 1200 });
+  });
+
+  it('promo-persistent 场景:点击关闭图标后弹窗仍在(校验失败路径的真实靶子)', async () => {
+    await page.goto(fixture.urlFor('promo-persistent'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+
+    await businessFrame().locator('.mtd-react-modal-close').click();
+    await page.waitForTimeout(500);
+
+    expect((await observeDutyPage(page)).dialogs).toHaveLength(1);
   });
 });

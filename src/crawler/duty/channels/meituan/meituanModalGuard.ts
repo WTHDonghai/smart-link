@@ -11,6 +11,24 @@ import {
 } from '../../dutyTimingConfig';
 
 /**
+ * 弹窗容器选择器：
+ * - `.mtd-modal-wrapper` / `.mtd-modal`：Vue 版 MTD 弹窗（「联系客人」虚拟号说明、酒店确认号接单弹窗等）；
+ * - `.mtd-react-modal`：React 版 MTD 弹窗（推广广告图片弹窗等，内层结构为 header/body/footer，无 `.mtd-modal`）。
+ */
+const MODAL_CONTAINER_SELECTOR = '.mtd-modal-wrapper, .mtd-modal, .mtd-react-modal';
+
+/**
+ * 推广广告弹窗结构白名单：容器同时带有这两个类名即认定为推广弹窗。
+ * 该类弹窗整个窗口只有一张图片（`<img>`），没有任何文字、标题与业务控件，
+ * 文字类红线（业务填报/业务决策）无从判断，只能靠结构识别。
+ * 关闭控件只认弹窗自己的右上角关闭图标，该图标无任何业务提交含义。
+ */
+const PROMO_MODAL_MARKER_CLASS = 'vina-push-resource-modal-container';
+const PROMO_MODAL_CLOSE_SELECTOR = '.mtd-react-modal-close';
+/** 推广广告弹窗没有标题节点，日志与状态栏统一使用该展示名 */
+const PROMO_MODAL_DISPLAY_NAME = '推广广告弹窗';
+
+/**
  * 安全提取弹窗标题（优先读取 .mtd-modal-title，防御性处理以防不同 DOM 结构或测试 Mock 差异）
  */
 async function extractModalTitle(modal: Locator): Promise<string> {
@@ -86,6 +104,73 @@ export async function clickWithModalBypass(
 }
 
 /**
+ * 判断弹窗容器是否命中推广广告弹窗结构白名单（容器自身带有推广标识类名）。
+ * 说明：这是纯 DOM 结构判断，不读取任何页面文字，纯图片弹窗也能稳定识别。
+ */
+async function isPromoModal(modal: Locator): Promise<boolean> {
+  const className = (await modal.getAttribute('class').catch(() => null)) ?? '';
+  const classes = new Set(className.split(/\s+/));
+  return classes.has('mtd-react-modal') && classes.has(PROMO_MODAL_MARKER_CLASS);
+}
+
+/**
+ * 关闭推广广告弹窗：只点击弹窗自己的右上角关闭图标。
+ * 关闭后校验弹窗确实消失；点击成功但弹窗仍在（校验失败）不记为已关闭，如实返回 false。
+ */
+async function dismissPromoModal(page: Page, modal: Locator): Promise<boolean> {
+  const closeBtn = modal.locator(PROMO_MODAL_CLOSE_SELECTOR).first();
+
+  if (!await isProbeVisible(closeBtn, ACTION_TIMEOUT.FAST_PROBE)) {
+    logger.warn(`[美团弹窗守卫] 发现推广广告弹窗，但未找到可见的关闭图标`, {
+      module: 'DUTY_TASK',
+      channelId: 'MEITUAN',
+      meta: { title: PROMO_MODAL_DISPLAY_NAME, action: 'promo_close_icon_missing' },
+    });
+    return false;
+  }
+
+  logger.info(`[美团弹窗守卫] 检测到推广广告弹窗，正在点击关闭图标`, {
+    module: 'DUTY_TASK',
+    channelId: 'MEITUAN',
+    meta: { title: PROMO_MODAL_DISPLAY_NAME },
+  });
+
+  await updateVisualTrackerStatus(page, '🛡️ 检测到推广广告弹窗，已自动关闭以恢复操作', 'action');
+
+  try {
+    await withBrowserClickUnlocked(page, () => closeBtn.click({ timeout: getScaledTimeout(ACTION_TIMEOUT.SENSITIVE_FIELD) }));
+  } catch (clickErr) {
+    const errMsg = clickErr instanceof Error ? clickErr.message : String(clickErr);
+    logger.warn(`[美团弹窗守卫] 点击推广广告弹窗关闭图标失败: ${errMsg}`, {
+      module: 'DUTY_TASK',
+      channelId: 'MEITUAN',
+      details: errMsg,
+      meta: { title: PROMO_MODAL_DISPLAY_NAME, error: errMsg },
+    });
+    return false;
+  }
+
+  try {
+    await modal.waitFor({ state: 'hidden', timeout: getScaledTimeout(ACTION_TIMEOUT.ELEMENT) });
+    logger.info('[美团弹窗守卫] 成功关闭推广广告弹窗', {
+      module: 'DUTY_TASK',
+      channelId: 'MEITUAN',
+      meta: { title: PROMO_MODAL_DISPLAY_NAME },
+    });
+    return true;
+  } catch (waitErr) {
+    const errMsg = waitErr instanceof Error ? waitErr.message : String(waitErr);
+    logger.warn(`[美团弹窗守卫] 推广广告弹窗点击关闭后未消失: ${errMsg}`, {
+      module: 'DUTY_TASK',
+      channelId: 'MEITUAN',
+      details: errMsg,
+      meta: { title: PROMO_MODAL_DISPLAY_NAME, error: errMsg },
+    });
+    return false;
+  }
+}
+
+/**
  * 自动检测并安全关闭美团后台提示性通知弹窗（如“联系客人”虚拟号说明、商家规则须知、系统公告等）
  * 严格避让核心业务弹窗（接单确认号填报）与安全风控验证弹窗。
  *
@@ -115,7 +200,7 @@ export async function dismissMeituanNoticeModals(
     // 支持连续关闭可能叠加的多层通知公告弹窗（最多尝试 3 次）
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const modalWrappers = scope.locator('.mtd-modal-wrapper, .mtd-modal');
+        const modalWrappers = scope.locator(MODAL_CONTAINER_SELECTOR);
         const count = typeof modalWrappers?.count === 'function'
           ? await modalWrappers.count().catch(() => 0)
           : 0;
@@ -129,6 +214,15 @@ export async function dismissMeituanNoticeModals(
 
           const isVisible = await isProbeVisible(modal, ACTION_TIMEOUT.FAST_PROBE);
           if (!isVisible) continue;
+
+          // 结构白名单：纯图片推广广告弹窗，只允许点击它自己的右上角关闭图标（唯一无业务含义的控件）
+          if (await isPromoModal(modal)) {
+            const promoDismissed = await dismissPromoModal(page, modal);
+            dismissedAny = dismissedAny || promoDismissed;
+            dismissedInThisAttempt = dismissedInThisAttempt || promoDismissed;
+            // 关闭成功:重新扫描(可能有叠层);关闭失败:同一弹窗仅处置一次,结束本轮,绝不重复点击
+            break;
+          }
 
           if (typeof modal?.innerText !== 'function') {
             continue;

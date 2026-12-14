@@ -12,7 +12,7 @@
  * - 同一弹窗仅处置一次:关闭后若再次出现(verify 失败)不再关闭,转 MANUAL_REVIEW;
  * - 验证失败不重试步骤、不伪造成功;每一步都留 AGENT_* 追踪事件与 failureReason。
  *
- * 首期限制:仅支持关闭主 frame 内的弹窗;子 frame 弹窗转人工并如实说明。
+ * 首期限制:公告类(titled)弹窗仅支持关闭主 frame 内的;美团推广广告(structural)弹窗支持跨 frame 关闭。
  */
 
 import type { Page } from 'playwright';
@@ -30,6 +30,12 @@ import { randomIdSuffix } from '@/src/utils/randomIdSuffix';
 
 /** 弹窗对话框语义选择器(与 dutyPageObserver 的观察选择器保持一致) */
 const DIALOG_SELECTOR = '[role="dialog"], .mtd-modal';
+
+/** 纯图片推广弹窗的右上角关闭图标(无文字,按 class 定位) */
+const PROMO_CLOSE_ICON_SELECTOR = '.mtd-react-modal-close';
+
+/** 纯图片推广弹窗没有标题,追踪事件与失败原因统一使用该展示名 */
+const PROMO_DIALOG_DISPLAY_NAME = '推广广告弹窗';
 
 export interface DutyStepRecoveryOptions {
   /** 步骤名(进入追踪事件,如 collect-orders / inspect-order-detail) */
@@ -76,15 +82,50 @@ async function clickDialogDismissButton(
   return true;
 }
 
-/** 验证目标弹窗已消失且未重现(等待稳定窗口后重新观察) */
+/** 验证目标弹窗已消失且未重现(等待稳定窗口后重新观察):titled 按标题比对,structural 按容器 class 比对 */
 async function verifyDialogDismissed(
   page: Page,
-  dialogTitle: string,
+  disposition: DialogDisposition,
   settleMs: number
 ): Promise<boolean> {
   await page.waitForTimeout(settleMs);
-  const observation = await observeDutyPage(page);
-  return !observation.dialogs.some((dialog) => dialog.title.trim() === dialogTitle.trim());
+  const { dialogs } = await observeDutyPage(page);
+  if (disposition.dismissMode === 'structural') {
+    const targetClassName = disposition.targetDialogClassName?.trim() ?? '';
+    return !dialogs.some((dialog) => dialog.className.trim() === targetClassName);
+  }
+  const dialogTitle = disposition.targetDialogTitle ?? '';
+  return !dialogs.some((dialog) => dialog.title.trim() === dialogTitle.trim());
+}
+
+/**
+ * structural 关闭路径:遍历所有 frame 的 React 版弹窗,找到「容器 class 与观察值完全一致、
+ * 且当前可见」的那个,点击其右上角关闭图标。点击成功返回 true。
+ *
+ * class 逐个读取属性后比对,不把观察值拼进 CSS 选择器:容器 class 是来自页面 DOM 的
+ * 不可信字符串,拼入选择器可能产生语法错误或匹配到非目标元素。
+ */
+async function clickStructuralDismissIcon(page: Page, disposition: DialogDisposition): Promise<boolean> {
+  const targetClassName = disposition.targetDialogClassName?.trim();
+  if (!targetClassName) return false;
+
+  for (const frame of page.frames()) {
+    const candidates = frame.locator('.mtd-react-modal');
+    const count = await candidates.count().catch(() => 0);
+
+    for (let i = 0; i < count; i++) {
+      const dialog = candidates.nth(i);
+      const className = ((await dialog.getAttribute('class').catch(() => null)) ?? '').trim();
+      if (className !== targetClassName) continue;
+      if (!(await dialog.isVisible().catch(() => false))) continue;
+
+      await withBrowserClickUnlocked(page, () =>
+        dialog.locator(PROMO_CLOSE_ICON_SELECTOR).first().click({ timeout: 5000 })
+      );
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -214,16 +255,23 @@ async function recoverFromStepFailure<T>(
     );
   }
 
+  // 关闭目标的统一描述:公告类用标题 + 关闭按钮文字,纯图片推广弹窗无标题,用固定展示名 + 关闭图标
+  const isStructural = disposition.dismissMode === 'structural';
+  const targetDisplayName = isStructural ? PROMO_DIALOG_DISPLAY_NAME : disposition.targetDialogTitle ?? '';
+  const closeControlName = isStructural ? '关闭图标' : `按钮「${disposition.dismissButtonText ?? '关闭'}」`;
+
   // 5. 关闭动作闸门(设计 9.5):动作意图事件先落库确认,确认失败动作不执行
   try {
     await emitter.emitCritical({
       kind: 'tool',
       phase: 'started',
-      summary: `工具意图: close_dialog「${disposition.targetDialogTitle}」(按钮「${disposition.dismissButtonText}」)`,
+      summary: `工具意图: close_dialog「${targetDisplayName}」(${closeControlName})`,
       payload: {
         tool: 'close_dialog',
-        dialogTitle: disposition.targetDialogTitle,
-        dismissButton: disposition.dismissButtonText,
+        dismissMode: disposition.dismissMode ?? 'titled',
+        dialogTitle: disposition.targetDialogTitle ?? null,
+        dismissButton: disposition.dismissButtonText ?? null,
+        dialogClassName: disposition.targetDialogClassName ?? null,
         stepName: options.stepName,
       },
     });
@@ -244,33 +292,35 @@ async function recoverFromStepFailure<T>(
     );
   }
 
-  // 6. 执行关闭
+  // 6. 执行关闭(公告类按标题找按钮;推广广告按容器 class 找关闭图标,支持子 frame)
   let closed = false;
   try {
-    closed = await clickDialogDismissButton(page, disposition);
+    closed = isStructural
+      ? await clickStructuralDismissIcon(page, disposition)
+      : await clickDialogDismissButton(page, disposition);
     emitter.emit({
       kind: 'tool',
       phase: 'completed',
-      summary: `已点击弹窗「${disposition.targetDialogTitle}」关闭按钮`,
+      summary: `已点击弹窗「${targetDisplayName}」${closeControlName}`,
     });
   } catch (closeError) {
     emitter.emit({
       kind: 'tool',
       phase: 'failed',
       level: 'WARN',
-      summary: `点击关闭按钮失败: ${describeErrorMessage(closeError).slice(0, 160)}`,
+      summary: `点击${closeControlName}失败: ${describeErrorMessage(closeError).slice(0, 160)}`,
     });
   }
 
   // 7. 验证:弹窗确实消失且未重现(同一弹窗仅处置一次,重现即转人工)
-  const verified = closed && (await verifyDialogDismissed(page, disposition.targetDialogTitle ?? '', settleMs));
+  const verified = closed && (await verifyDialogDismissed(page, disposition, settleMs));
   emitter.emit({
     kind: 'validation',
     phase: 'completed',
     outcomeCode: verified ? 'dialog-dismissed' : 'dialog-still-present',
     summary: verified
-      ? `弹窗「${disposition.targetDialogTitle}」已关闭且未重现`
-      : `弹窗「${disposition.targetDialogTitle}」关闭后仍存在或再次出现,不再二次处置`,
+      ? `弹窗「${targetDisplayName}」已关闭且未重现`
+      : `弹窗「${targetDisplayName}」关闭后仍存在或再次出现,不再二次处置`,
   });
 
   if (!verified) {
@@ -284,7 +334,7 @@ async function recoverFromStepFailure<T>(
         verified: false,
         stepRetryCount: 0,
         lastStepError: stepError,
-        failureReason: `弹窗「${disposition.targetDialogTitle}」关闭后仍存在或再次出现(同一弹窗仅处置一次),转人工核对`,
+        failureReason: `弹窗「${targetDisplayName}」关闭后仍存在或再次出现(同一弹窗仅处置一次),转人工核对`,
       },
       'verify_failed'
     );

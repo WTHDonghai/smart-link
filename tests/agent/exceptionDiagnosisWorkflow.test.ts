@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
-import type { AgentLogPersistedAck } from '../../src/types/agent';
+import type { AgentLogPersistedAck, ExceptionIncident } from '../../src/types/agent';
 import type { LogEventType } from '../../src/types';
 import type { TrackOptions } from '../../src/services/logger';
 import {
@@ -15,6 +15,7 @@ import type { SystemLogEntry } from '../../src/types';
 import type { AgentNotificationConfig } from '../../src/config/agentNotificationConfig';
 import type { ModelCallInput, ModelCallResult } from '../../src/agent/agentModelClient';
 import type { NotificationSendResult } from '../../src/services/notificationApi';
+import { buildExceptionDiagnosisMessages } from '../../src/agent/prompts/exceptionDiagnosisInstructions';
 
 /**
  * 异常诊断工作流：真实编排/校验/兑底/去重逻辑，
@@ -45,6 +46,9 @@ function buildCapture(overrides?: Partial<IncidentCaptureInput>): IncidentCaptur
           title: '系统公告',
           bodyText: '今日凌晨系统升级',
           buttons: ['我知道了'],
+          className: '',
+          imageOnly: false,
+          hasCloseIcon: false,
         },
       ],
     }),
@@ -262,7 +266,7 @@ describe('runExceptionDiagnosis 主链路', () => {
         observedAt: '2026-11-03T10:00:00.000Z',
         pageUrl: 'https://ota.example.com/orders',
         visibleTextExcerpt: '页面可见文本',
-        dialogs: [{ frameUrl: 'https://ota.example.com/orders', role: 'dialog', title: '系统公告', bodyText: '今日凌晨系统升级', buttons }],
+        dialogs: [{ frameUrl: 'https://ota.example.com/orders', role: 'dialog', title: '系统公告', bodyText: '今日凌晨系统升级', buttons, className: '', imageOnly: false, hasCloseIcon: false }],
       }),
     });
 
@@ -476,5 +480,90 @@ describe('runExceptionDiagnosis 主链路', () => {
     expect(result.failureReason).toContain('关键追踪事件持久化确认失败');
     expect(modelCall).not.toHaveBeenCalled();
     expect(notifySend).not.toHaveBeenCalled();
+  });
+});
+
+describe('buildExceptionDiagnosisMessages 弹窗证据(纯函数)', () => {
+  const baseIncident: ExceptionIncident = {
+    incidentId: 'AG-20261214-a1b2c3',
+    taskId: 'TASK-1',
+    channelCode: 'MEITUAN',
+    orderNo: 'ORD-1001',
+    hotelScope: '酒店 1001',
+    msgType: 'OTA_IMPORT_ORDER',
+    failurePhase: 'inspect-order-detail',
+    errorCode: 'ORDER_DETAIL_FETCH_FAILED',
+    errorMessage: '定位订单卡片超时',
+    retryable: true,
+    sideEffectState: 'not_started',
+    occurredAt: '2026-12-14T10:00:00.000Z',
+    apiFailure: null,
+    observation: null,
+  };
+
+  /** 从用户消息中解出发给模型的弹窗证据列表(消息格式:一行指令前缀 + 换行 + JSON 载荷) */
+  const dialogEvidence = (incident: ExceptionIncident): Array<Record<string, unknown>> => {
+    const userContent = buildExceptionDiagnosisMessages(incident)[1].content;
+    const payload = JSON.parse(userContent.slice(userContent.indexOf('\n') + 1)) as {
+      pageObservation: { dialogs: Array<Record<string, unknown>> } | null;
+    };
+    return payload.pageObservation?.dialogs ?? [];
+  };
+
+  it('纯图片推广弹窗标注 kind=image-only:文字线索全空时模型仍能知道这是图片弹窗', () => {
+    const evidence = dialogEvidence({
+      ...baseIncident,
+      observation: {
+        observedAt: '2026-12-14T10:00:00.000Z',
+        pageUrl: 'https://ebooking.example.com/orders',
+        visibleTextExcerpt: '',
+        dialogs: [
+          {
+            frameUrl: 'https://ebooking.example.com/orders',
+            role: 'mtd-react-modal vina-push-resource-modal-container',
+            title: '',
+            bodyText: '',
+            buttons: [],
+            className: 'mtd-react-modal vina-push-resource-modal-container',
+            imageOnly: true,
+            hasCloseIcon: true,
+          },
+        ],
+      },
+    });
+
+    expect(evidence).toHaveLength(1);
+    expect(evidence[0]).toEqual({
+      kind: 'image-only',
+      title: '',
+      bodyText: '',
+      buttons: [],
+    });
+  });
+
+  it('有文字的弹窗标注 kind=text,且容器 class 不外泄给模型(页面不可信内容,诊断无需 DOM 类名)', () => {
+    const evidence = dialogEvidence({
+      ...baseIncident,
+      observation: {
+        observedAt: '2026-12-14T10:00:00.000Z',
+        pageUrl: 'https://ebooking.example.com/orders',
+        visibleTextExcerpt: '',
+        dialogs: [
+          {
+            frameUrl: 'https://ebooking.example.com/orders',
+            role: 'dialog',
+            title: '系统公告',
+            bodyText: '今日凌晨系统升级',
+            buttons: ['我知道了'],
+            className: 'mtd-modal-wrapper mtd-modal-center',
+            imageOnly: false,
+            hasCloseIcon: false,
+          },
+        ],
+      },
+    });
+
+    expect(evidence[0]).toEqual({ kind: 'text', title: '系统公告', bodyText: '今日凌晨系统升级', buttons: ['我知道了'] });
+    expect(Object.keys(evidence[0])).not.toContain('className');
   });
 });

@@ -30,9 +30,19 @@ describe('P4 弹窗处置验收', () => {
     (entryId: string, options?: { timeoutMs?: number }) => Promise<AgentLogPersistedAck>
   >;
 
-  /** 仿真页面步骤:点击订单卡片(被弹窗遮罩拦截时真实超时失败),返回标记值验证结果透传 */
-  const clickOrderStep = (): Promise<string> =>
-    page.locator('li[data-order="ORD-1001"]').click({ timeout: 1200 }).then(() => 'ORDER_CARD_OPENED');
+  /** 仿真页面步骤:点击订单卡片(被弹窗遮罩拦截时真实超时失败),返回标记值验证结果透传。
+   *  page.locator 不穿透 iframe,且不同 frame 的 Locator 不能用 or() 合并,故逐个 frame 定位:
+   *  推广场景的订单列表与弹窗同在子 iframe 内(还原美团 #me-iframe-container 拓扑),其余场景在主 frame。 */
+  const clickOrderStep = async (): Promise<string> => {
+    for (const frame of page.frames()) {
+      const orderCard = frame.locator('li[data-order="ORD-1001"]');
+      if ((await orderCard.count()) > 0) {
+        await orderCard.click({ timeout: 1200 });
+        return 'ORDER_CARD_OPENED';
+      }
+    }
+    throw new Error('未找到订单卡片 ORD-1001');
+  };
 
   beforeAll(async () => {
     fixture = await startDutyDialogFixtureServer();
@@ -188,5 +198,83 @@ describe('P4 弹窗处置验收', () => {
     expect((await observeDutyPage(page)).dialogs).toHaveLength(1);
     expect(emittedEventNames()).toContain('AGENT_TOOL_STARTED'); // 意图已发出
     expect(emittedEventNames()).not.toContain('AGENT_TOOL_COMPLETED'); // 动作未执行
+  });
+
+  it('用例7:子 iframe 内的纯图片推广弹窗 → 点击关闭图标 → 验证 → 重试步骤成功(美团推广广告弹窗)', async () => {
+    await page.goto(fixture.urlFor('promo'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+
+    const outcome = await runDutyStepWithDialogRecovery(page, clickOrderStep, {
+      stepName: 'inspect-order-detail',
+      orderId: 'ORD-1001',
+    });
+
+    expect(outcome.stepSucceeded).toBe(true);
+    expect(outcome.finalStatus).toBe('SUCCEEDED');
+    expect(outcome.action).toBe('close_dialog');
+    expect(outcome.pageActionsPerformed).toBe(1);
+    expect(outcome.closed).toBe(true);
+    expect(outcome.verified).toBe(true);
+    expect(outcome.stepRetryCount).toBe(1);
+    expect(outcome.result).toBe('ORDER_CARD_OPENED');
+
+    // 弹窗确实已从子 iframe 消失
+    expect((await observeDutyPage(page)).dialogs).toHaveLength(0);
+    const events = emittedEventNames();
+    expect(events).toContain('AGENT_TOOL_COMPLETED');
+    expect(events).toContain('AGENT_VALIDATION_COMPLETED');
+  });
+
+  it('用例8:关不掉的推广弹窗 → 关闭图标只点击一次 → 不重试、不伪造成功', async () => {
+    await page.goto(fixture.urlFor('promo-persistent'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+
+    // 在子 iframe 内给关闭图标挂真实累加计数:弹窗关不掉时,重复点击必须能被计数发现
+    const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+    await childFrame?.evaluate(() => {
+      (window as unknown as { __closeClicks: number }).__closeClicks = 0;
+      document.querySelector('.mtd-react-modal-close')?.addEventListener('click', () => {
+        (window as unknown as { __closeClicks: number }).__closeClicks += 1;
+      });
+    });
+
+    const outcome = await runDutyStepWithDialogRecovery(page, clickOrderStep, {
+      stepName: 'inspect-order-detail',
+    });
+    const closeClicks = (await childFrame?.evaluate(() => (window as unknown as { __closeClicks?: number }).__closeClicks ?? 0)) ?? 0;
+
+    expect(outcome.finalStatus).toBe('MANUAL_REVIEW');
+    expect(outcome.closed).toBe(true); // 点击执行了
+    expect(outcome.verified).toBe(false); // 弹窗仍在
+    expect(outcome.stepRetryCount).toBe(0);
+    expect(outcome.pageActionsPerformed).toBe(1);
+    expect(closeClicks).toBe(1); // 同一弹窗仅处置一次:关闭图标只被点击 1 次(真实 DOM 事件计数)
+    expect(outcome.failureReason).toContain('仍存在');
+  });
+
+  it('用例9:风控优先:推广弹窗与验证码弹窗同屏 → 零页面动作', async () => {
+    await page.goto(fixture.urlFor('promo'), { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+    // 在同一子 iframe 内追加一个验证码弹窗(风控优先级必须高于结构白名单)
+    const childFrame = page.frames().find((frame) => frame !== page.mainFrame());
+    await childFrame?.evaluate(() => {
+      const risk = document.createElement('div');
+      risk.setAttribute('role', 'dialog');
+      risk.id = 'risk-dialog';
+      risk.style.cssText = 'position:fixed; inset:auto 0 0 0; height:80px; background:#fff; z-index:2000;';
+      risk.innerHTML = '<h3>安全验证</h3><p>请拖动滑块完成验证</p><button type="button">提交验证</button>';
+      document.body.appendChild(risk);
+    });
+
+    const outcome = await runDutyStepWithDialogRecovery(page, clickOrderStep, {
+      stepName: 'inspect-order-detail',
+    });
+
+    expect(outcome.finalStatus).toBe('MANUAL_REVIEW');
+    expect(outcome.action).toBe('notify_only');
+    expect(outcome.pageActionsPerformed).toBe(0); // 硬红线:零页面动作,推广弹窗的关闭图标也不得被点击
+    expect(emittedEventNames()).not.toContain('AGENT_TOOL_STARTED');
+    // 两个弹窗都原样保留
+    expect((await observeDutyPage(page)).dialogs).toHaveLength(2);
   });
 });

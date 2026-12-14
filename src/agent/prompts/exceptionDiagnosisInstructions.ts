@@ -31,6 +31,8 @@ export function buildExceptionDiagnosisMessages(incident: ExceptionIncident): Mo
         pageUrl: incident.observation.pageUrl,
         visibleTextExcerpt: incident.observation.visibleTextExcerpt,
         dialogs: incident.observation.dialogs.map((dialog) => ({
+          // 纯图片弹窗(如推广广告)没有标题/正文/按钮,文字线索全空;显式标注类型,避免模型误读为「空弹窗」
+          kind: dialog.imageOnly ? 'image-only' : 'text',
           title: dialog.title,
           bodyText: dialog.bodyText,
           buttons: dialog.buttons,

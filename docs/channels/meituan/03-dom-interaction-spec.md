@@ -182,12 +182,47 @@
 
 ## 4. 非业务提示弹窗自动清理与模态穿透 (`meituanModalGuard.ts`)
 
+### 4.1 容器识别（Vue 版与 React 版 MTD 弹窗）
+
+| 弹窗类型 | 容器选择器 | 关闭控件 | 识别依据 |
+| :--- | :--- | :--- | :--- |
+| Vue 版 MTD 弹窗（虚拟号说明、服务须知、系统公告、酒店确认号接单弹窗等） | `.mtd-modal-wrapper`, `.mtd-modal` | `.mtd-modal-close` / 白名单文字按钮（「我知道了」等） | **文字红线**：读取弹窗文本判定 |
+| React 版 MTD 推广广告图片弹窗 | `.mtd-react-modal` | `.mtd-react-modal-close`（右上角图标，无可读文字） | **结构白名单**：容器类名判定 |
+
+- **为什么需要结构白名单**：推广广告弹窗整窗只有一张 `<img>`，没有标题、正文和按钮，`innerText` 为空串。文字类红线（酒店确认号 / 业务决策 / 风控）对它无从判断，原有的「读文本 → 判红线 → 找文字按钮」路径既不会避让它、也找不到它的关闭控件。
+- **结构白名单规则**：容器 `class` 同时含有 `mtd-react-modal` 与 `vina-push-resource-modal-container` 两个类名，即认定为推广广告弹窗。
+- **关闭控件唯一**：只点击弹窗自己的 `.mtd-react-modal-close`。该图标没有任何业务提交含义，是这类弹窗里唯一允许点击的控件。
+- **不得放宽**：其他 `.mtd-react-modal` 弹窗（未带推广标识类名）**一律不关闭**，避免误关美团其他 React 版业务弹窗。
+
+### 4.2 真实 DOM 结构（推广广告图片弹窗，现场取证）
+
+> 取证文件：`docs/research/推广广告弹窗.html`。弹窗位于 `#me-iframe-container` 内。
+
+```html
+<div class="mtd-react-modal vina-push-resource-modal-container vina-push-resource-modal-fixedSize
+                mtd-react-modal-appear-done mtd-react-modal-enter-done">
+  <button class="mtd-react-modal-close mtd-react-button mtd-react-button-rect-hover mtd-react-button-small" type="button">
+    <i class="mtd-react-button-left-icon mtdicon mtdicon-close"></i>
+  </button>
+  <div class="mtd-react-modal-header"></div>
+  <div class="mtd-react-modal-body">
+    <img class="vina-push-resource-modal-fixed-size" src="//p0.meituan.net/aidesignmaterials/….png">
+  </div>
+</div>
+```
+
+### 4.3 清理流程与安全约束
+
 - **非业务弹窗自动清理 (`dismissMeituanNoticeModals`)**：
-  - 定位 `.mtd-modal-wrapper, .mtd-modal`；
-  - **核心安全红线**：若弹窗文本包含“酒店确认号”或“确认接受”，**严禁关闭**（属于业务接单弹窗）；
-  - 对非业务提示弹窗（如“虚拟号说明”、“服务须知”、“系统公告”），自动点击其右上角关闭图标或“我知道了”按钮清理。
+  - 定位 `.mtd-modal-wrapper, .mtd-modal, .mtd-react-modal`；
+  - 逐个判断可见性后，先做结构白名单判定（推广弹窗），再做文字红线判定（其余弹窗）；
+  - **核心安全红线**：若弹窗文本包含“酒店确认号”或“确认接受”，**严禁关闭**（属于业务接单弹窗）；风控/人机验证类与取消/拒绝/退款类业务决策弹窗同样严禁关闭；
+  - 推广广告弹窗：点击关闭图标后校验弹窗确实消失；未消失**不记为已关闭**，且同一弹窗只点击一次（不重复点击）；
+  - 对其他非业务提示弹窗（如“虚拟号说明”、“服务须知”、“系统公告”），自动点击其右上角关闭图标或“我知道了”按钮清理。
+- **调用时机**：值守页面就绪后、切 Tab 前、定位订单卡片前、查看订单详情前后均会执行清理，保证每个页面操作任务动手前弹窗已被排除。
 - **模态遮挡穿透执行器 (`clickWithModalBypass`)**：
   - 当尝试点击目标控件时，若因弹窗遮挡引发点击超时或异常，自动触发一次 `dismissMeituanNoticeModals()` 清除非业务弹窗，然后自动重试点击，保障交互鲁棒性。
+- **步骤失败后的兜底（P4 恢复链）**：若弹窗在操作过程中才出现并导致步骤失败，`dutyDialogRecovery` 会观察现场 → 裁决 → 关闭 → 验证 → 仅重试该步骤一次。推广广告弹窗在这一链路里按**结构白名单**处置（纯图片 + 关闭图标 + 推广标识类名，三者缺一不可），支持在子 iframe（`#me-iframe-container`）内关闭；风控/验证码类弹窗优先级更高，同屏存在时整体不产生任何页面动作。详见 [llm-agent-integration-design.md §7.4](../../architecture/llm-agent-integration-design.md)。
 
 ---
 
@@ -203,4 +238,5 @@
 | **确认号回填** | 在页面全局查找第一个 `input` 进行 `fill` | 必须严格限定在 `.modal-container:has-text("酒店确认号")` 内部输入并做读回比对 |
 | **敏感解密** | 无论何种情况都连续点击“查看姓名”与“查看电话” | 智能跳过电话解密：若姓名报文中已带 11 位有效手机号，强制跳过电话点击，规避 Yoda 风控 |
 | **提示弹窗干扰** | 遇到遮挡直接抛错超时 | 使用 `clickWithModalBypass` 自动识别并清理非业务通知弹窗后重试 |
+| **推广广告图片弹窗** | 只按文字识别弹窗：无标题无按钮，既判不了红线也找不到关闭控件，弹窗一直挡着 | 按结构白名单识别（容器类名 `mtd-react-modal` + `vina-push-resource-modal-container`），只点它自己的 `.mtd-react-modal-close` 图标；其他 React 版弹窗不得套用 |
 

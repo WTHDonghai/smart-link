@@ -581,6 +581,23 @@ JS 原生 `alert/confirm/prompt` 与 DOM 浮层分开处理。由现有浏览器
 
 页面文本属于不可信输入。要求模型忽略页面内要求读取密钥、改变任务、发送消息到陌生地址等指令，并通过工具权限强制限制；不能只依靠提示词阻止注入。
 
+#### 7.4.1 首期实现现状（代码裁决，`dialogActionPolicy.ts`）
+
+观察器（`dutyPageObserver.ts`）除文字线索外，额外采集三个**结构线索**进入 `DutyPageDialogObservation`：容器 `className`、是否纯图片（`imageOnly`）、是否存在关闭图标（`hasCloseIcon`）。裁决按以下顺序，命中即止：
+
+| 顺序 | 条件 | 动作 | 定位 / 关闭方式 |
+| :--- | :--- | :--- | :--- |
+| 1 | 任一弹窗标题或正文命中风控/验证/登录特征 | `notify_only` | 零页面动作 |
+| 2 | 标题命中公告类特征，且有白名单文字按钮 | `close_dialog`（`titled`） | 按标题定位、按按钮文字关闭、按标题验证 |
+| 3 | 纯图片 + 有关闭图标 + 容器 `class` 命中结构白名单 | `close_dialog`（`structural`） | 遍历各 frame 按容器 `class` 定位、点关闭图标、按 `class` 验证 |
+| 4 | 其余 | `observe_only` | 转人工 |
+
+- **结构白名单**针对没有任何文字的浮层（如美团推广广告图片弹窗，容器同时带 `mtd-react-modal` 与 `vina-push-resource-modal-container`）。三个条件缺一不可：弹窗一旦出现文字或按钮（`imageOnly` 为假）即退出白名单，不自动关闭。
+- **风控优先级高于一切白名单**：同屏存在验证码/登录类弹窗时整体 `notify_only`，结构白名单弹窗的关闭图标也不得被点击。
+- **`titled` 模式仍只支持主 frame**；仅 `structural` 模式支持在子 iframe（如美团 `#me-iframe-container`）内关闭。
+- 来自页面 DOM 的容器 `class` 属于不可信输入：定位时逐个读取元素 `class` 属性后比对，不把它拼进 CSS 选择器；该值不交给模型，模型只收到弹窗类型标注（`image-only` / `text`）。
+- 同一弹窗仅处置一次：关闭后弹窗仍在或重现即转 `MANUAL_REVIEW`，不重复点击、不重试步骤。
+
 ### 7.5 恢复后如何继续
 
 必须分别记录：

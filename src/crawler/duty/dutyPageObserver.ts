@@ -27,11 +27,29 @@ function truncate(text: string, maxLength: number): string {
 /**
  * 在页面上下文内执行的对话框提取函数（序列化后在浏览器中运行，无法在 Node 侧单测）。
  * 保持极简与确定性：角色语义元素 + 已知渠道浮层类名，逐项判断可见性。
+ * 额外采集纯结构线索（容器类名、是否纯图片、是否存在关闭图标）：
+ * 纯图片推广弹窗没有标题、正文与按钮，文字线索全空，只能靠结构辨认。
  */
-function extractDialogsInPage(): Array<{ role: string; title: string; bodyText: string; buttons: string[] }> {
-  const selectors = 'dialog,[role="dialog"],[role="alertdialog"],.mtd-modal';
+function extractDialogsInPage(): Array<{
+  role: string;
+  title: string;
+  bodyText: string;
+  buttons: string[];
+  className: string;
+  imageOnly: boolean;
+  hasCloseIcon: boolean;
+}> {
+  const selectors = 'dialog,[role="dialog"],[role="alertdialog"],.mtd-modal,.mtd-react-modal';
   const roots = Array.from(document.querySelectorAll(selectors));
-  const results: Array<{ role: string; title: string; bodyText: string; buttons: string[] }> = [];
+  const results: Array<{
+    role: string;
+    title: string;
+    bodyText: string;
+    buttons: string[];
+    className: string;
+    imageOnly: boolean;
+    hasCloseIcon: boolean;
+  }> = [];
 
   for (const root of roots) {
     const element = root as HTMLElement;
@@ -50,6 +68,11 @@ function extractDialogsInPage(): Array<{ role: string; title: string; bodyText: 
       title: ((heading as HTMLElement | null)?.innerText || element.getAttribute('aria-label') || '').trim(),
       bodyText: (element.innerText || '').trim().slice(0, 300),
       buttons,
+      className: element.className.toString(),
+      imageOnly: buttons.length === 0 && (element.innerText || '').trim().length === 0,
+      hasCloseIcon: Boolean(
+        element.querySelector('.mtd-react-modal-close, .mtd-modal-close, [class*="modal-close"]')
+      ),
     });
   }
   return results;
@@ -69,6 +92,9 @@ async function observeFrame(
         title: truncate(maskSensitiveText(dialog.title), 120),
         bodyText: truncate(maskSensitiveText(dialog.bodyText), MAX_TEXT_LENGTH),
         buttons: dialog.buttons.map((text) => truncate(maskSensitiveText(text), 30)).slice(0, MAX_BUTTONS),
+        className: maskSensitiveText(dialog.className),
+        imageOnly: dialog.imageOnly,
+        hasCloseIcon: dialog.hasCloseIcon,
       })),
     };
   } catch (error) {

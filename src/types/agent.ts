@@ -313,6 +313,15 @@ export interface DutyPageDialogObservation {
   title: string;
   bodyText: string;
   buttons: string[];
+  /**
+   * 弹窗容器自身的 class 全量原文（未截断），供结构白名单识别。
+   * 纯图片推广弹窗没有标题、正文与按钮，只能靠容器类名辨认。
+   */
+  className: string;
+  /** 弹窗内没有任何文字与按钮，仅由图片构成（如美团推广广告图片弹窗） */
+  imageOnly: boolean;
+  /** 弹窗内存在可见的关闭图标类控件（无可读文字，仅图标），对应右上角 X */
+  hasCloseIcon: boolean;
 }
 
 /** 一次只读页面观察的完整现场快照 */
