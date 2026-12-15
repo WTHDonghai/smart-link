@@ -97,5 +97,44 @@ describe('OrderFilterBar 筛选与搜索组件', () => {
 
     expect(html).toContain('查询中...');
     expect(html).toContain('disabled=""');
+    expect(html).toContain('data-collapsed="false"');
+    expect(html).toContain('收起');
+    expect(html).toContain('aria-expanded="true"');
+  });
+
+  it('收起态（无筛选条件）仅渲染单行摘要与展开按钮，不渲染筛选输入框', () => {
+    const html = renderToStaticMarkup(
+      <OrderFilterBar {...defaultProps} defaultCollapsed={true} />
+    );
+
+    expect(html).toContain('data-collapsed="true"');
+    expect(html).toContain('条件筛选');
+    expect(html).toContain('展开筛选');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('placeholder="输入订单号"');
+    expect(html).not.toContain('>重置</span>');
+  });
+
+  it('收起态（存在已选条件）展示已选数量、条件摘要标签与快捷重置入口', () => {
+    const html = renderToStaticMarkup(
+      <OrderFilterBar
+        {...defaultProps}
+        defaultCollapsed={true}
+        filters={{
+          ...emptyFilters,
+          unitId: 'unit-01',
+          status: 'FAILED',
+          otaOrderId: 'MT-20261001',
+        }}
+      />
+    );
+
+    expect(html).toContain('data-collapsed="true"');
+    expect(html).toContain('已选 3 项');
+    expect(html).toContain('西湖度假酒店');
+    expect(html).toContain('失败');
+    expect(html).toContain('MT-20261001');
+    expect(html).toContain('重置');
+    expect(html).toContain('展开筛选');
   });
 });

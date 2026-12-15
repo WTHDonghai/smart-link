@@ -267,4 +267,17 @@ describe('OrderTable 高密订单表格组件', () => {
 
     expect(html).toContain('莫干山竹海温泉度假酒店');
   });
+
+  it('具备纵向保底最小高度并支持在表格卡片底部嵌入 footer（如分页控件）', () => {
+    const html = renderToStaticMarkup(
+      <OrderTable
+        {...defaultProps}
+        footer={<div data-testid="embedded-pagination">底部内嵌分页</div>}
+      />
+    );
+
+    expect(html).toContain('min-h-[420px]');
+    expect(html).toContain('data-testid="embedded-pagination"');
+    expect(html).toContain('底部内嵌分页');
+  });
 });

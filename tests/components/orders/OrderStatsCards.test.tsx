@@ -52,5 +52,28 @@ describe('OrderStatsCards 统计卡片组件', () => {
     );
 
     expect(html).toContain('animate-pulse');
+    expect(html).toContain('data-compact="false"');
+    expect(html).not.toContain('mb-3');
+  });
+
+  it('在 compact 单行模式下以一行展示 4 项指标并保留加载态', () => {
+    const html = renderToStaticMarkup(
+      <OrderStatsCards
+        statistics={{ today: 4, pending: 1, success: 34, failed: 2 }}
+        compact={true}
+        loading={true}
+      />
+    );
+
+    expect(html).toContain('data-compact="true"');
+    expect(html).toContain('今日导入');
+    expect(html).toContain('>4</span>');
+    expect(html).toContain('待确认');
+    expect(html).toContain('>1</span>');
+    expect(html).toContain('已导入');
+    expect(html).toContain('>34</span>');
+    expect(html).toContain('失败');
+    expect(html).toContain('>2</span>');
+    expect(html).toContain('animate-pulse');
   });
 });

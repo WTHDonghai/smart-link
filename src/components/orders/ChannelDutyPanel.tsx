@@ -113,22 +113,25 @@ export const ChannelDutyPanel: React.FC = () => {
     void dispatch(fetchChannelMappingData());
   };
 
+  const hasBodyBelowHeader = !collapsed || !confirmImportEnabled;
+
   return (
-    <section className="bg-white border border-[#e2e8f0] rounded-xl p-3.5 shadow-xs" aria-label="渠道值守控制面板">
+    <section className="shrink-0 bg-white border border-[#e2e8f0] rounded-xl px-3.5 py-2.5 shadow-xs" aria-label="渠道值守控制面板">
       {/* 头部标题与全局协调器徽标 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-[#f1f5f9]">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-[#eff4ff] flex items-center justify-center text-[#004ac6]">
-            <ShieldCheck className="w-4 h-4" />
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2.5 ${
+          hasBodyBelowHeader ? 'pb-2 border-b border-[#f1f5f9]' : ''
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <div className="w-6.5 h-6.5 rounded-lg bg-[#eff4ff] flex items-center justify-center text-[#004ac6] shrink-0">
+            <ShieldCheck className="w-3.5 h-3.5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-[#0b1c30]">渠道自动化值守</h3>
-              <span className="text-[11px] text-[#737686] bg-[#f8f9ff] px-2 py-0.5 border border-[#e2e8f0] rounded-full font-mono">
-                {activeCount} / {displayChannels.length} 运行中
-              </span>
-            </div>
-            <p className="text-[11px] text-[#737686]">按需多渠道 CDP 协同与中台任务长轮询调度</p>
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-bold text-[#0b1c30]">渠道自动化值守</h3>
+            <span className="text-[11px] text-[#737686] bg-[#f8f9ff] px-2 py-0.5 border border-[#e2e8f0] rounded-full font-mono">
+              {activeCount} / {displayChannels.length} 运行中
+            </span>
           </div>
         </div>
 
@@ -199,7 +202,7 @@ export const ChannelDutyPanel: React.FC = () => {
 
       {/* 调试保护警示横幅：当确认号回填开关关闭时始终显式提示 */}
       {!confirmImportEnabled && (
-        <div className="mt-2.5 px-3 py-2 border border-amber-200 rounded-lg bg-amber-50/80 flex items-center justify-between gap-2 text-xs text-amber-800">
+        <div className="mt-2 px-3 py-1.5 border border-amber-200 rounded-lg bg-amber-50/80 flex items-center justify-between gap-2 text-xs text-amber-800">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
             <span>
@@ -219,10 +222,10 @@ export const ChannelDutyPanel: React.FC = () => {
 
       {/* 渠道自动化值守列表 */}
       {!collapsed && (
-        <div className="mt-2.5">
+        <div className="mt-2">
           {/* 状态 1: 正在加载映射数据且尚未有本地缓存 */}
           {isMappingsLoading && displayChannels.length === 0 && (
-            <div className="flex items-center justify-center p-6 border border-[#e2e8f0] rounded-lg bg-[#f8f9ff] text-[#737686] text-xs gap-2">
+            <div className="flex items-center justify-center p-4 border border-[#e2e8f0] rounded-lg bg-[#f8f9ff] text-[#737686] text-xs gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-[#004ac6]" />
               <span>正在从文旅中台同步已映射渠道...</span>
             </div>
@@ -270,7 +273,7 @@ export const ChannelDutyPanel: React.FC = () => {
                 return (
                   <div
                     key={code}
-                    className={`px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors hover:bg-[#f8faff] ${
+                    className={`px-3 py-2 flex items-center justify-between gap-3 transition-colors hover:bg-[#f8faff] ${
                       isRunning ? 'bg-emerald-50/15' : isDegraded ? 'bg-rose-50/15' : 'bg-white'
                     }`}
                   >

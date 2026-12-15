@@ -13,6 +13,11 @@ import {
   buildOrderHotelOptions,
   buildOrderChannelOptions,
   buildImportPayloadFromOrder,
+  resolveStatsCompactOnScroll,
+  buildActiveOrderFilterChips,
+  STATS_COMPACT_ENTER_SCROLL_TOP,
+  STATS_COMPACT_EXIT_SCROLL_TOP,
+  STATS_COMPACT_MIN_SCROLLABLE_RANGE,
 } from '@/src/utils/orderHelpers';
 import type { OrderStatus, ToolkitOrder, HotelMapping, PlatformProperty, OTAChannel } from '@/src/types';
 
@@ -358,6 +363,102 @@ describe('orderHelpers', () => {
       expect(buildOrderChannelOptions([], catalog)).toEqual([
         { label: '美团酒店', value: 'MEITUAN', subtext: 'MEITUAN' },
         { label: '携程旅行', value: 'CTRIP', subtext: 'CTRIP' },
+      ]);
+    });
+  });
+
+  describe('resolveStatsCompactOnScroll', () => {
+    const idle = { scrollTop: 0, scrollHeight: 500, clientHeight: 500 };
+
+    it('enters compact mode when outer or table scrolls past enter threshold with sufficient headroom', () => {
+      const scrolledOuter = {
+        scrollTop: STATS_COMPACT_ENTER_SCROLL_TOP,
+        scrollHeight: 700,
+        clientHeight: 500,
+      };
+      const scrolledTable = {
+        scrollTop: STATS_COMPACT_ENTER_SCROLL_TOP + 10,
+        scrollHeight: 900,
+        clientHeight: 420,
+      };
+
+      expect(resolveStatsCompactOnScroll(false, scrolledOuter, idle)).toBe(true);
+      expect(resolveStatsCompactOnScroll(false, idle, scrolledTable)).toBe(true);
+    });
+
+    it('does not collapse when scrollable range is below oscillation-guard headroom', () => {
+      const tinyRange = {
+        scrollTop: STATS_COMPACT_ENTER_SCROLL_TOP,
+        scrollHeight: 500 + STATS_COMPACT_MIN_SCROLLABLE_RANGE - 1,
+        clientHeight: 500,
+      };
+
+      expect(resolveStatsCompactOnScroll(false, tinyRange, idle)).toBe(false);
+      expect(resolveStatsCompactOnScroll(false, idle, tinyRange)).toBe(false);
+    });
+
+    it('stays compact inside hysteresis band and expands only when both scrollers return to top', () => {
+      const midBand = {
+        scrollTop: STATS_COMPACT_EXIT_SCROLL_TOP + 4,
+        scrollHeight: 800,
+        clientHeight: 500,
+      };
+      const backAtTop = {
+        scrollTop: STATS_COMPACT_EXIT_SCROLL_TOP,
+        scrollHeight: 800,
+        clientHeight: 500,
+      };
+
+      expect(resolveStatsCompactOnScroll(true, midBand, idle)).toBe(true);
+      expect(resolveStatsCompactOnScroll(true, backAtTop, midBand)).toBe(true);
+      expect(resolveStatsCompactOnScroll(true, backAtTop, backAtTop)).toBe(false);
+    });
+  });
+
+  describe('buildActiveOrderFilterChips', () => {
+    const empty = {
+      unitId: '',
+      otaChannel: '',
+      status: '',
+      orderType: '',
+      otaOrderId: '',
+      contactName: '',
+      createdStart: '',
+      createdEnd: '',
+    };
+
+    it('returns empty array when no filter values are set', () => {
+      expect(buildActiveOrderFilterChips(empty)).toEqual([]);
+    });
+
+    it('maps option labels and formats partial or full date ranges', () => {
+      const chips = buildActiveOrderFilterChips(
+        {
+          unitId: 'u1',
+          otaChannel: 'MEITUAN',
+          status: 'FAILED',
+          orderType: 'NEW',
+          otaOrderId: ' MT-9001 ',
+          contactName: ' 张三 ',
+          createdStart: '2026-10-01',
+          createdEnd: '',
+        },
+        {
+          hotelOptions: [{ label: '西湖度假酒店', value: 'u1' }],
+          channelOptions: [{ label: '美团', value: 'MEITUAN' }],
+          statusOptions: [{ label: '失败', value: 'FAILED' }],
+          typeOptions: [{ label: '新订', value: 'NEW' }],
+        }
+      );
+
+      expect(chips).toEqual([
+        { key: 'unitId', label: '酒店', value: '西湖度假酒店' },
+        { key: 'otaChannel', label: '渠道', value: '美团' },
+        { key: 'status', label: '状态', value: '失败' },
+        { key: 'orderType', label: '类型', value: '新订' },
+        { key: 'otaOrderId', label: '订单号', value: 'MT-9001' },
+        { key: 'contactName', label: '客人', value: '张三' },
+        { key: 'createdDate', label: '搬单日期', value: '2026-10-01 ~ 不限' },
       ]);
     });
   });

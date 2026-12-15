@@ -141,8 +141,14 @@ describe('OrderGuardianView 订单值守主控制台视图集成', () => {
     expect(html).toContain('>类型</th>');
     expect(html).toContain('>操作</th>');
 
-    // 分页信息
+    // 分页信息与纵向保底 / 吸顶统计容器 / 筛选栏收起入口
     expect(html).toContain('笔订单');
+    expect(html).toContain('overflow-y-auto');
+    expect(html).toContain('[overflow-anchor:none]');
+    expect(html).toContain('sticky top-0');
+    expect(html).toContain('min-h-[420px]');
+    expect(html).toContain('收起');
+    expect(html).not.toContain('CDP 协同');
   });
 
   it('当用户尚未映射任何渠道时，值守面板展示空状态与前往配置引导', () => {

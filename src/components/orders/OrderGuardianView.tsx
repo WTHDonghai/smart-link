@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useAppDispatch, useAppSelector } from '@/src/store';
 import {
   fetchOrdersThunk,
@@ -15,7 +15,12 @@ import {
 import { fetchHotelMappingsThunk, fetchPlatformPropertiesThunk } from '@/src/store/slices/hotelSlice';
 import { ALL_CHANNELS_CATALOG } from '@/src/store/slices/channelSlice';
 import type { ToolkitOrder, ToolkitOrderDraft } from '@/src/types';
-import { buildOrderHotelOptions, buildOrderChannelOptions } from '@/src/utils/orderHelpers';
+import {
+  buildOrderHotelOptions,
+  buildOrderChannelOptions,
+  resolveStatsCompactOnScroll,
+  type ScrollMetrics,
+} from '@/src/utils/orderHelpers';
 import { ChannelDutyPanel } from './ChannelDutyPanel';
 import { logger } from '@/src/services/logger';
 import { OrderStatsCards } from './OrderStatsCards';
@@ -63,6 +68,28 @@ export const OrderGuardianView: React.FC = () => {
 
   // Drawer read-only mode state
   const [isDrawerReadOnly, setIsDrawerReadOnly] = useState<boolean>(false);
+
+  // 滚动联动统计区单行收起
+  const outerScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const [isStatsCompact, setIsStatsCompact] = useState<boolean>(false);
+
+  const readScrollMetrics = (el: HTMLDivElement | null): ScrollMetrics => ({
+    scrollTop: el?.scrollTop ?? 0,
+    scrollHeight: el?.scrollHeight ?? 0,
+    clientHeight: el?.clientHeight ?? 0,
+  });
+
+  const syncStatsCompact = useCallback(() => {
+    const outerMetrics = readScrollMetrics(outerScrollRef.current);
+    const tableMetrics = readScrollMetrics(tableScrollRef.current);
+    setIsStatsCompact((prev) => resolveStatsCompactOnScroll(prev, outerMetrics, tableMetrics));
+  }, []);
+
+  // 列表条数变化（如筛选/翻页后变空）时同步校正统计区展开态，避免停留在收起态
+  useEffect(() => {
+    syncStatsCompact();
+  }, [orders.length, syncStatsCompact]);
 
   // Initial fetch on mount
   useEffect(() => {
@@ -222,16 +249,30 @@ export const OrderGuardianView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#f8f9ff] p-4 gap-3">
+    <div
+      ref={outerScrollRef}
+      onScroll={syncStatsCompact}
+      className="flex-1 flex flex-col h-full overflow-y-auto bg-[#f8f9ff] px-4 py-3 gap-2.5 [overflow-anchor:none] scroll-pt-14"
+    >
       {/* 模块 1: 渠道自动化值守面板 */}
       <ChannelDutyPanel />
 
-      {/* 模块 2: 订单 4 项核心指标统计 */}
-      <OrderStatsCards statistics={statistics} loading={statsLoading} />
+      {/* 模块 2: 订单 4 项核心指标统计（吸顶且随上下滚动收起成单行） */}
+      <div
+        className={`sticky top-0 z-20 shrink-0 transition-all duration-200 motion-reduce:transition-none ${
+          isStatsCompact ? '-mx-4 px-4 py-1 -my-1 bg-[#f8f9ff]/95 backdrop-blur-xs' : ''
+        }`}
+      >
+        <OrderStatsCards
+          statistics={statistics}
+          loading={statsLoading}
+          compact={isStatsCompact}
+        />
+      </div>
 
       {/* 错误告警横幅 */}
       {error && (
-        <div className="px-4 py-2.5 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between text-rose-700 text-xs shrink-0">
+        <div className="px-4 py-2 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between text-rose-700 text-xs shrink-0">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
@@ -247,7 +288,7 @@ export const OrderGuardianView: React.FC = () => {
         </div>
       )}
 
-      {/* 模块 3: 多维条件筛选与搜索 */}
+      {/* 模块 3: 多维条件筛选与搜索（支持收起） */}
       <OrderFilterBar
         filters={localFilters}
         onFilterChange={handleFilterChange}
@@ -258,7 +299,7 @@ export const OrderGuardianView: React.FC = () => {
         loading={loading}
       />
 
-      {/* 模块 4: 高密订单表格 */}
+      {/* 模块 4: 高密订单表格（纵向保底 + 内嵌底部分页控件） */}
       <OrderTable
         orders={orders}
         total={total}
@@ -266,6 +307,8 @@ export const OrderGuardianView: React.FC = () => {
         hotels={hotels}
         pmsProperties={pmsProperties}
         actionLoadingId={actionLoadingId}
+        scrollContainerRef={tableScrollRef}
+        onTableScroll={syncStatsCompact}
         onViewDetail={handleViewDetail}
         onEdit={handleEdit}
         onImport={handleImport}
@@ -278,22 +321,21 @@ export const OrderGuardianView: React.FC = () => {
             dispatch(showToast({ type: 'error', title: '复制失败，请手动选择复制' }));
           }
         }}
+        footer={
+          <Pagination
+            totalItems={total}
+            currentPage={filters.page}
+            pageSize={filters.pageSize}
+            onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
+            pageSizeOptions={[10, 20, 50, 100]}
+            itemUnit="笔订单"
+            className="py-2"
+          />
+        }
       />
 
-      {/* 模块 5: 底部分页控件 */}
-      <div className="shrink-0 bg-white p-2.5 rounded-xl border border-[#e2e8f0] shadow-2xs">
-        <Pagination
-          totalItems={total}
-          currentPage={filters.page}
-          pageSize={filters.pageSize}
-          onPageChange={handlePageChange}
-          onPageSizeChange={handlePageSizeChange}
-          pageSizeOptions={[10, 20, 50, 100]}
-          itemUnit="笔订单"
-        />
-      </div>
-
-      {/* 模块 6: 订单详情 / 编辑抽屉 */}
+      {/* 模块 5: 订单详情 / 编辑抽屉 */}
       <EditOrderDrawer
         order={activeEditOrder}
         channels={channels}

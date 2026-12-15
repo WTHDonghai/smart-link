@@ -11,6 +11,7 @@ import {
   getOrderStatusMeta,
   getOrderTypeMeta,
   resolveOrderHotelName,
+  type ScrollMetrics,
 } from '@/src/utils/orderHelpers';
 import { copyToClipboard } from '@/src/utils/clipboard';
 import { Edit3, Download, Trash2, Ban, Loader2, Copy, Check, MoreVertical, AlertCircle } from 'lucide-react';
@@ -119,6 +120,12 @@ export interface OrderTableProps {
   onDelete: (order: ToolkitOrder) => void;
   onCancel: (order: ToolkitOrder) => void;
   onCopy?: (text: string, success: boolean) => void;
+  /** 可选底部区域（如分页控件），直接嵌入表格卡片底部 */
+  footer?: React.ReactNode;
+  /** 表格滚动容器引用（用于联动外层统计区收起） */
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  /** 表格主体滚动回调 */
+  onTableScroll?: (metrics: ScrollMetrics) => void;
 }
 
 export const OrderTable: React.FC<OrderTableProps> = ({
@@ -136,6 +143,9 @@ export const OrderTable: React.FC<OrderTableProps> = ({
   onDelete,
   onCancel,
   onCopy,
+  footer,
+  scrollContainerRef,
+  onTableScroll,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -205,10 +215,20 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
   const displayTotal = total !== undefined ? total : orders.length;
 
+  const handleTableScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (!onTableScroll) return;
+    const target = e.currentTarget;
+    onTableScroll({
+      scrollTop: target.scrollTop,
+      scrollHeight: target.scrollHeight,
+      clientHeight: target.clientHeight,
+    });
+  };
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-white rounded-xl border border-[#e2e8f0] shadow-xs overflow-hidden">
+    <div className="flex-1 min-h-[420px] flex flex-col bg-white rounded-xl border border-[#e2e8f0] shadow-xs overflow-hidden">
       {/* 表格顶部标题栏 */}
-      <div className="px-4 py-3 border-b border-[#e2e8f0] bg-white flex items-center justify-between shrink-0">
+      <div className="px-4 py-2 border-b border-[#e2e8f0] bg-white flex items-center justify-between shrink-0">
         <h3 id="order-table-heading" className="text-sm font-bold text-[#0b1c30]">
           订单列表 (共 {displayTotal} 条)
         </h3>
@@ -216,10 +236,12 @@ export const OrderTable: React.FC<OrderTableProps> = ({
 
       {/* 滚动表格容器 */}
       <div
+        ref={scrollContainerRef}
+        onScroll={handleTableScroll}
         tabIndex={0}
         role="region"
         aria-labelledby="order-table-heading"
-        className="flex-1 min-h-0 overflow-auto outline-hidden"
+        className="flex-1 min-h-0 overflow-auto outline-hidden [overflow-anchor:none]"
       >
         <table className="w-full text-left border-separate border-spacing-0 min-w-[1680px]">
           <thead className="sticky top-0 z-20 bg-[#f9fafb]">
@@ -652,6 +674,8 @@ export const OrderTable: React.FC<OrderTableProps> = ({
           </tbody>
         </table>
       </div>
+
+      {footer}
     </div>
   );
 };

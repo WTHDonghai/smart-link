@@ -424,3 +424,103 @@ export function buildImportPayloadFromOrder(order: ToolkitOrder): ImportPayload 
     ],
   };
 }
+
+export interface ScrollMetrics {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+export const STATS_COMPACT_ENTER_SCROLL_TOP = 24;
+export const STATS_COMPACT_EXIT_SCROLL_TOP = 6;
+/**
+ * 统计区从卡片收起成单行约减少 20px 高度；要求触发滚动容器至少具备 36px 可滚余量，
+ * 确保收起后 scrollTop 不会被反向夹紧回退出阈值以内而引起反复闪烁。
+ */
+export const STATS_COMPACT_MIN_SCROLLABLE_RANGE = 36;
+
+/**
+ * 纯函数：根据外层页面容器与表格容器的滚动状态，决定订单统计区是否应切换为单行紧凑样式。
+ * 采用滞回区间 + 最小可滚动余量防抖，避免边界抖动。
+ */
+export function resolveStatsCompactOnScroll(
+  currentlyCompact: boolean,
+  outer: ScrollMetrics,
+  table: ScrollMetrics
+): boolean {
+  const canOuterCollapse =
+    outer.scrollTop >= STATS_COMPACT_ENTER_SCROLL_TOP &&
+    outer.scrollHeight - outer.clientHeight >= STATS_COMPACT_MIN_SCROLLABLE_RANGE;
+  const canTableCollapse =
+    table.scrollTop >= STATS_COMPACT_ENTER_SCROLL_TOP &&
+    table.scrollHeight - table.clientHeight >= STATS_COMPACT_MIN_SCROLLABLE_RANGE;
+
+  if (!currentlyCompact) {
+    return canOuterCollapse || canTableCollapse;
+  }
+
+  const bothReturnedToTop =
+    outer.scrollTop <= STATS_COMPACT_EXIT_SCROLL_TOP &&
+    table.scrollTop <= STATS_COMPACT_EXIT_SCROLL_TOP;
+  return !bothReturnedToTop;
+}
+
+export interface ActiveOrderFilterChip {
+  key: string;
+  label: string;
+  value: string;
+}
+
+export interface OrderFilterSummaryInput {
+  unitId: string;
+  otaChannel: string;
+  status: string;
+  orderType: string;
+  otaOrderId: string;
+  contactName: string;
+  createdStart: string;
+  createdEnd: string;
+}
+
+/**
+ * 纯函数：提取当前已生效的订单筛选条件摘要，用于筛选栏收起态展示。
+ */
+export function buildActiveOrderFilterChips(
+  filters: OrderFilterSummaryInput,
+  options: {
+    hotelOptions?: readonly OrderFilterSelectOption[];
+    channelOptions?: readonly OrderFilterSelectOption[];
+    statusOptions?: readonly OrderFilterSelectOption[];
+    typeOptions?: readonly OrderFilterSelectOption[];
+  } = {}
+): ActiveOrderFilterChip[] {
+  const chips: ActiveOrderFilterChip[] = [];
+  const findLabel = (list: readonly OrderFilterSelectOption[] | undefined, val: string): string =>
+    list?.find((opt) => opt.value === val)?.label || val;
+
+  if (filters.unitId.trim()) {
+    chips.push({ key: 'unitId', label: '酒店', value: findLabel(options.hotelOptions, filters.unitId) });
+  }
+  if (filters.otaChannel.trim()) {
+    chips.push({ key: 'otaChannel', label: '渠道', value: findLabel(options.channelOptions, filters.otaChannel) });
+  }
+  if (filters.status.trim()) {
+    chips.push({ key: 'status', label: '状态', value: findLabel(options.statusOptions, filters.status) });
+  }
+  if (filters.orderType.trim()) {
+    chips.push({ key: 'orderType', label: '类型', value: findLabel(options.typeOptions, filters.orderType) });
+  }
+  if (filters.otaOrderId.trim()) {
+    chips.push({ key: 'otaOrderId', label: '订单号', value: filters.otaOrderId.trim() });
+  }
+  if (filters.contactName.trim()) {
+    chips.push({ key: 'contactName', label: '客人', value: filters.contactName.trim() });
+  }
+  if (filters.createdStart.trim() || filters.createdEnd.trim()) {
+    const start = filters.createdStart.trim() || '不限';
+    const end = filters.createdEnd.trim() || '不限';
+    chips.push({ key: 'createdDate', label: '搬单日期', value: `${start} ~ ${end}` });
+  }
+
+  return chips;
+}
