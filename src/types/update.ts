@@ -25,6 +25,14 @@ export interface AppUpdateDescriptor {
   feedUrl: string;
 }
 
+/** 平台登记的版本发布说明条目（版本说明弹窗展示，来源：查询应用版本列表接口） */
+export interface AppReleaseNotesEntry {
+  version: string;
+  releaseNotes: string;
+  /** 平台登记时间（ISO 字符串原样保留，展示时转本地日期） */
+  createdAt: string;
+}
+
 /** 更新设置（设置界面读写，持久化于主进程 userData） */
 export interface AppUpdateSettings {
   autoInstallEnabled: boolean;

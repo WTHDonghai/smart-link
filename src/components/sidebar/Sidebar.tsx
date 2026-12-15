@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { XiruanLogoMark } from '../common/XiruanLogo';
 import { UpdateSettingsModal } from '../update/UpdateSettingsModal';
+import { ReleaseNotesModal } from '../update/ReleaseNotesModal';
 
 interface NavItem {
   id: NavTab;
@@ -49,6 +50,7 @@ export const Sidebar: React.FC = () => {
   const updateProgress = update.progressPercent ?? 0;
   const [tenantMenuOpen, setTenantMenuOpen] = React.useState(false);
   const [updateSettingsOpen, setUpdateSettingsOpen] = React.useState(false);
+  const [releaseNotesOpen, setReleaseNotesOpen] = React.useState(false);
   const tenantMenuRef = React.useRef<HTMLDivElement>(null);
   const tenantTriggerRef = React.useRef<HTMLDivElement>(null);
 
@@ -344,9 +346,15 @@ export const Sidebar: React.FC = () => {
                     )}
                   </button>
                 ) : (
-                  <div className="inline-flex items-center gap-1 text-[11px] font-mono text-[#737686]">
+                  <button
+                    type="button"
+                    onClick={() => setReleaseNotesOpen(true)}
+                    className="inline-flex items-center gap-1 text-[11px] font-mono text-[#737686] hover:text-[#004ac6] hover:bg-[#eff4ff] px-1.5 py-1 rounded transition-colors cursor-pointer"
+                    title={`当前版本 ${version}，点击查看版本说明`}
+                    aria-label={`查看版本 ${version} 的发布说明`}
+                  >
                     <span>{version}</span>
-                  </div>
+                  </button>
                 )}
                 <button
                   type="button"
@@ -377,6 +385,12 @@ export const Sidebar: React.FC = () => {
         isOpen={updateSettingsOpen}
         onClose={() => setUpdateSettingsOpen(false)}
         onToast={(toast) => dispatch(showToast(toast))}
+      />
+
+      <ReleaseNotesModal
+        isOpen={releaseNotesOpen}
+        onClose={() => setReleaseNotesOpen(false)}
+        currentVersion={version}
       />
     </aside>
   );
