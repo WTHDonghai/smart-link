@@ -1,0 +1,849 @@
+{
+    "address": "成都市长寿路6号附6号",
+    "agreementHosting": false,
+    "appointmentStatus": 1050,
+    "aptCreatTime": 1797395445000,
+    "aptCreatTimeString": "2026-12-16 12:30:45",
+    "arriveTime": 1797397200000,
+    "arriveTimeStr": "2026-12-16 13:00:00",
+    "autoAccept": 0,
+    "autoOrderConfirm": 1,
+    "bizCardCounts": 29848,
+    "bizEnterprisePrice": null,
+    "bizPromotionDetail": [
+        {
+            "additionalText": "",
+            "bizMoney": 1000,
+            "bizMoneyLocal": 0,
+            "bizPromotionType": 1,
+            "hoverText": "",
+            "hoverType": 0,
+            "tagInfo": "马上来财",
+            "tagInfo4En": "马上来财"
+        },
+        {
+            "additionalText": "",
+            "bizMoney": 2944,
+            "bizMoneyLocal": 0,
+            "bizPromotionType": 2,
+            "hoverText": "",
+            "hoverType": 0,
+            "tagInfo": "美团神券",
+            "tagInfo4En": "美团神券"
+        },
+        {
+            "additionalText": "",
+            "bizMoney": 8831,
+            "bizMoneyLocal": 0,
+            "bizPromotionType": 1,
+            "hoverText": "",
+            "hoverType": 0,
+            "tagInfo": "黑金会员8.5折",
+            "tagInfo4En": "黑金会员8.5折"
+        },
+        {
+            "additionalText": "",
+            "bizMoney": 17073,
+            "bizMoneyLocal": 0,
+            "bizPromotionType": 1,
+            "hoverText": "",
+            "hoverType": 0,
+            "tagInfo": "天天特价",
+            "tagInfo4En": "Basic Deal"
+        }
+    ],
+    "bizRefund": true,
+    "bizSmsContact": true,
+    "blackFlag": "",
+    "bookSucTime": 1797395608000,
+    "bookSucTimeString": "2026-12-16 12:33:28",
+    "booking2CancelDiffTime": 0,
+    "bookingTime": 1797395445000,
+    "bookingTimeString": "2026-12-16 12:30:45",
+    "breakfastInfo": [
+        {
+            "breakfastDate": "2026-12-16 00:00:00",
+            "breakfastDesc": "不含早",
+            "paymentUnitId": "3813925255700663025"
+        }
+    ],
+    "cancelFee": 0,
+    "cancelOrder": false,
+    "cancelRules": [],
+    "cardCounts": 2742,
+    "cards": [
+        {
+            "activeTag": null,
+            "activityId": 689928118147585000,
+            "comment": "",
+            "money": 3500,
+            "status": 0,
+            "title": "酒店神券"
+        },
+        {
+            "activeTag": 2,
+            "activityId": 1342857567,
+            "comment": "本活动为津贴层活动，与同津贴层及人群层活动不可叠加，与其它基础层商促活动可叠加。每间夜立减X元。",
+            "money": 1000,
+            "status": null,
+            "title": "马上来财（满减）"
+        },
+        {
+            "activeTag": 0,
+            "activityId": 1432173487,
+            "comment": "美团酒店会员尽享折扣",
+            "money": 10100,
+            "status": null,
+            "title": "会员价-安得天馨酒店-781913923-1664625157412"
+        },
+        {
+            "activeTag": 0,
+            "activityId": 2098789727,
+            "comment": "2024C4优价最终版-2026新逻辑",
+            "money": 2642,
+            "status": null,
+            "title": "2024C4优价最终版-2026新逻辑"
+        },
+        {
+            "activeTag": 2,
+            "activityId": 72057594125729680,
+            "comment": "此活动由商家发起，活动促销费由商家承担",
+            "money": 19500,
+            "status": null,
+            "title": "天天特价"
+        }
+    ],
+    "channelLabel": false,
+    "checkInDate": 1797350400000,
+    "checkInDateModels": [
+        {
+            "checkInDate": 1797350400000,
+            "checkInDateString": "2026-12-16 00:00:00",
+            "pricePerRoom": 66900,
+            "refundedRoomNightsCnt": 0,
+            "roomNightsInfo": [
+                {
+                    "checkInTimeStamp": 1797350400000,
+                    "checkInTimeStampString": "2026-12-16 00:00:00",
+                    "commission": 8028,
+                    "id": "3813925255700663025",
+                    "mtSoldPrice": 66900,
+                    "refundMoney": 0,
+                    "refundReason": null,
+                    "refunded": false,
+                    "roomType": "",
+                    "roomUser": ""
+                }
+            ]
+        }
+    ],
+    "checkInDateString": "2026-12-16 00:00:00",
+    "checkInStatus": 2,
+    "checkInType": 0,
+    "checkOutDate": 1797436800000,
+    "checkOutDateString": "2026-12-17 00:00:00",
+    "commission": 8028,
+    "commissionDescModel": {
+        "subRatioDesc": "",
+        "wxAndLowSub": false
+    },
+    "contacts": [
+        {
+            "carLicenses": [],
+            "email": "",
+            "identity": "",
+            "name": "皮涛",
+            "phone": "",
+            "roomIndex": 0
+        }
+    ],
+    "containerStatus": 0,
+    "continueLiveOrder": false,
+    "crsPromotionCode": "",
+    "dawnFlag": 0,
+    "deliveryOrder": 0,
+    "departure": null,
+    "discountType": 2,
+    "displayedSeparatelyOutsideList": [],
+    "distributorId": 1,
+    "donationInfo": {
+        "charityAmount": 10,
+        "charityOrder": true
+    },
+    "dynamicCouponServicePrice": null,
+    "ebSaveOrder": false,
+    "enterpriseName": "",
+    "extensionRoomNum": "",
+    "extraPrice": -1,
+    "fixRoom": true,
+    "floorPrice": 29024,
+    "freeTip": 0,
+    "freeTipPrice": 66900,
+    "fuseInfo": null,
+    "fxFloorInvoiceInfo": null,
+    "goodsId": 1089408955,
+    "goodsInfos": [
+        {
+            "serviceDes": "入住酒店，每间房赠送一次：免费泳池+免费停车+自选枕头+自助洗衣/洗烘",
+            "serviceName": "免费泳池+免费停车+自选枕头+自助洗衣/洗烘",
+            "servicePrice": "0"
+        }
+    ],
+    "goodsTagCode": 0,
+    "goodsType": 1,
+    "goodsVersion": 1,
+    "greenChannelMark": 0,
+    "guaranteeType": 0,
+    "guests": [
+        {
+            "carLicenses": [],
+            "email": "",
+            "identity": "",
+            "name": "皮涛",
+            "phone": "",
+            "roomIndex": 0
+        }
+    ],
+    "hasKickOutPrice": false,
+    "hasPromotion": true,
+    "hourRoomTime": null,
+    "imMark": 0,
+    "independentDisplayPrice": [],
+    "inquiryPrice": false,
+    "insuranceClaim": 0,
+    "invDetailModel": null,
+    "invoiceDisplayInfo": {
+        "invoiceRequireDesc": "若客人索取发票，请贵酒店开具，参考开票金额：¥301.58",
+        "showDetail": false
+    },
+    "invoiceMark": 0,
+    "invoicePartyTagNewLogic": true,
+    "invoiceTagModel": {
+        "invoiceAppointment": 0,
+        "invoiceCanCreate": true,
+        "invoiceIsAppointed": false,
+        "invoiceMoney": 30158,
+        "invoiceParty": 3
+    },
+    "isAdvertise": false,
+    "isCashPayChange": false,
+    "isOccupiedTransSuc": null,
+    "keyTags": [],
+    "kickOutNewPolicyOrder": false,
+    "kickOutPrice": null,
+    "longAcceptTimeMark": false,
+    "lookSensitive": false,
+    "lowerCarbon": null,
+    "memberBenefits": 1,
+    "memberBenefitsWord": [
+        "黑金会员专享8.5折"
+    ],
+    "memberCommissionRiskControlMark": 0,
+    "memberDisplayMode": 1,
+    "memberLevel": 5,
+    "memberMark": 0,
+    "modifyGuest": false,
+    "newOrderId": "",
+    "nonRoomAddOnPopInfo": null,
+    "nonRoomOrder": null,
+    "occupiedMark": 0,
+    "offLine": 0,
+    "orderBasePriceModel": {
+        "amountDetailList": [],
+        "bizPromotionDetails": [
+            {
+                "additionalText": "",
+                "bizMoney": {
+                    "originalPrice": 1000,
+                    "originalPriceLocal": 0,
+                    "price": 1000,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "bizPromotionType": 1,
+                "hoverText": "",
+                "hoverType": 0,
+                "promotionId": 1342857567,
+                "promotionType": 0,
+                "showPattern": 0,
+                "tagName": {
+                    "tagInfo": "马上来财",
+                    "tagInfo4En": "马上来财"
+                }
+            },
+            {
+                "additionalText": "",
+                "bizMoney": {
+                    "originalPrice": 8831,
+                    "originalPriceLocal": 0,
+                    "price": 8831,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "bizPromotionType": 1,
+                "hoverText": "",
+                "hoverType": 0,
+                "promotionId": 1432173487,
+                "promotionType": 0,
+                "showPattern": 0,
+                "tagName": {
+                    "tagInfo": "黑金会员8.5折",
+                    "tagInfo4En": "黑金会员8.5折"
+                }
+            },
+            {
+                "additionalText": "",
+                "bizMoney": {
+                    "originalPrice": 2944,
+                    "originalPriceLocal": 0,
+                    "price": 2944,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "bizPromotionType": 2,
+                "hoverText": "",
+                "hoverType": 0,
+                "promotionId": 1603069913,
+                "promotionType": 0,
+                "showPattern": 0,
+                "tagName": {
+                    "tagInfo": "美团神券",
+                    "tagInfo4En": "美团神券"
+                }
+            },
+            {
+                "additionalText": "",
+                "bizMoney": {
+                    "originalPrice": 17073,
+                    "originalPriceLocal": 0,
+                    "price": 17073,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "bizPromotionType": 1,
+                "hoverText": "",
+                "hoverType": 0,
+                "promotionId": 72057594125729680,
+                "promotionType": 0,
+                "showPattern": 0,
+                "tagName": {
+                    "tagInfo": "天天特价",
+                    "tagInfo4En": "Basic Deal"
+                }
+            }
+        ],
+        "commission": {
+            "originalPrice": 8028,
+            "originalPriceLocal": 0,
+            "price": 8028,
+            "priceDesc": "",
+            "priceLocal": 0,
+            "showOriginalPrice": false
+        },
+        "floorAwardPrice": null,
+        "floorPrice": {
+            "originalPrice": 58872,
+            "originalPriceLocal": 0,
+            "price": 29024,
+            "priceDesc": "",
+            "priceLocal": 0,
+            "showOriginalPrice": true
+        },
+        "kickOutPrice": {
+            "originalPrice": 0,
+            "originalPriceLocal": 0,
+            "price": 0,
+            "priceDesc": "",
+            "priceLocal": 0,
+            "showOriginalPrice": false
+        },
+        "preSettlementInfo": {
+            "partnerIncome": "￥266.73",
+            "refundByMoneyList": [],
+            "statementPeriod": "2026-12-14 至 2026-12-20"
+        },
+        "promotionPrice": {
+            "originalPrice": 29848,
+            "originalPriceLocal": 0,
+            "price": 29848,
+            "priceDesc": "",
+            "priceLocal": 0,
+            "showOriginalPrice": false
+        },
+        "salePrice": {
+            "originalPrice": 66900,
+            "originalPriceLocal": 0,
+            "price": 37052,
+            "priceDesc": "",
+            "priceLocal": 0,
+            "showOriginalPrice": true
+        },
+        "subRatio": {
+            "originalPrice": 0,
+            "originalPriceLocal": 0,
+            "price": 0,
+            "priceDesc": "",
+            "priceLocal": 0,
+            "showOriginalPrice": false
+        }
+    },
+    "orderContacts": [],
+    "orderDisplayLabel": "新订",
+    "orderId": "5044043483744816081",
+    "orderLabel": 0,
+    "orderPassAdPrice": null,
+    "orderPricePattern": 1,
+    "orderStatusExplain": "",
+    "orderType": 4,
+    "originOrRescheduled": 0,
+    "ownerPhones": [],
+    "packageBaseInfos": [],
+    "packageMark": 0,
+    "packageRoom": 2,
+    "partRefundInfo": {
+        "partRefund": false,
+        "partRefundByMoney": false,
+        "partRefundByMoneyDesc": "",
+        "roomInfo": [
+            {
+                "bizDay": "2026-12-16",
+                "leftCount": 1,
+                "refundCount": 0,
+                "totalCount": 1
+            }
+        ],
+        "totalRefundRoomRightCount": 0,
+        "totalRoomNightCount": 1
+    },
+    "partnerId": 4536482,
+    "partnerName": "四川常寿顺顺酒店管理有限公司",
+    "payTime": 1797395447000,
+    "payTimeString": "2026-12-16 12:30:47",
+    "paymentType": 0,
+    "poiId": 781913923,
+    "poiIdStr": "781913923",
+    "poiName": "成都安得天馨酒店（火车南站玉林路店）",
+    "pointDeductionTip": "",
+    "preSettlementInfo": {
+        "partnerIncome": "266.73",
+        "refundByMoneyList": [],
+        "statementPeriod": "2026-12-14 至 2026-12-20"
+    },
+    "pretender": false,
+    "price": 37052,
+    "priceInfo": [
+        {
+            "commission": 8028,
+            "date": 1797350400000,
+            "dateString": "2026-12-16 00:00:00",
+            "floorPrice": 29024,
+            "paymentUnitId": "3813925255700663025",
+            "price": 37052,
+            "subRatio": 1200,
+            "subRatioDesc": "",
+            "wxAndLowSub": false
+        }
+    ],
+    "priceInfoConstitute": [
+        {
+            "commission": 8028,
+            "date": 1797350400000,
+            "dateString": "2026-12-16 00:00:00",
+            "floorPrice": 29024,
+            "paymentUnitId": "3813925255700663025",
+            "price": 37052,
+            "subRatio": 1200,
+            "subRatioDesc": "",
+            "wxAndLowSub": false
+        }
+    ],
+    "priceMode": 9,
+    "realCommission": 8028,
+    "realFloorPrice": 29024,
+    "reduceCommisionMark": 0,
+    "refundBearer": null,
+    "refundOrderModel": null,
+    "refundRecords": [],
+    "remark": "",
+    "resaleConfirmStatus": null,
+    "resaleMark": 0,
+    "resaleNewOrderType": 0,
+    "resaleOldOrderIdList": [],
+    "rescheduledOrderId": "0",
+    "reversePriceTmcOrderTag": "",
+    "rightsModelList": [
+        {
+            "autoConfirmSource": null,
+            "remindMsg": "",
+            "rightsCode": "MFZC",
+            "rightsConfirmType": "",
+            "rightsCostDesc": "",
+            "rightsId": "5000",
+            "rightsItemModelList": [
+                {
+                    "expandDesc": "",
+                    "itemRemindText": "",
+                    "itemText": "可履约（接单后自动确认）",
+                    "itemType": 0
+                }
+            ],
+            "rightsItemStatus": 2,
+            "rightsName": "免费兑早餐",
+            "rightsPerformanceStatus": 1,
+            "rightsServiceBriefDesc": "",
+            "rightsServiceDesc": "2026/12/17 提供 2 份",
+            "rightsServiceDetailDesc": "",
+            "simpleStatusDesc": "可履约（接单后自动确认）"
+        },
+        {
+            "autoConfirmSource": null,
+            "remindMsg": "",
+            "rightsCode": "YCTF",
+            "rightsConfirmType": "",
+            "rightsCostDesc": "",
+            "rightsId": "6000",
+            "rightsItemModelList": [
+                {
+                    "expandDesc": "",
+                    "itemRemindText": "",
+                    "itemText": "可履约（接单后自动确认）",
+                    "itemType": 0
+                }
+            ],
+            "rightsItemStatus": 2,
+            "rightsName": "延迟退房",
+            "rightsPerformanceStatus": 1,
+            "rightsServiceBriefDesc": "",
+            "rightsServiceDesc": "延迟退房至 14:00，共 1 间",
+            "rightsServiceDetailDesc": "",
+            "simpleStatusDesc": "可履约（接单后自动确认）"
+        },
+        {
+            "autoConfirmSource": null,
+            "remindMsg": "",
+            "rightsCode": "TQRZ",
+            "rightsConfirmType": "",
+            "rightsCostDesc": "",
+            "rightsId": "4000",
+            "rightsItemModelList": [
+                {
+                    "expandDesc": "",
+                    "itemRemindText": "",
+                    "itemText": "可履约（接单后自动确认）",
+                    "itemType": 0
+                }
+            ],
+            "rightsItemStatus": 2,
+            "rightsName": "提前入住",
+            "rightsPerformanceStatus": 1,
+            "rightsServiceBriefDesc": "",
+            "rightsServiceDesc": "最多提前4小时，共 1 间",
+            "rightsServiceDetailDesc": "",
+            "simpleStatusDesc": "可履约（接单后自动确认）"
+        },
+        {
+            "autoConfirmSource": null,
+            "remindMsg": "",
+            "rightsCode": "51000",
+            "rightsConfirmType": "",
+            "rightsCostDesc": "商家需承担成本6元/单，将在结算时扣除",
+            "rightsId": "40000",
+            "rightsItemModelList": [
+                {
+                    "expandDesc": "",
+                    "itemRemindText": "",
+                    "itemText": "可履约（接单后自动确认）",
+                    "itemType": 0
+                }
+            ],
+            "rightsItemStatus": 2,
+            "rightsName": "住就送·外卖券",
+            "rightsPerformanceStatus": 1,
+            "rightsServiceBriefDesc": "",
+            "rightsServiceDesc": "用户入住后，系统发放1张10元外卖券",
+            "rightsServiceDetailDesc": "",
+            "simpleStatusDesc": "可履约（接单后自动确认）"
+        }
+    ],
+    "rightsNames": [
+        "免费兑早餐",
+        "延迟退房",
+        "提前入住",
+        "住就送·外卖券"
+    ],
+    "rightsNeedConfirm": 1,
+    "rightsStatus": 2,
+    "riskOrderInfo": {
+        "holidayDesc": "",
+        "moreThanAFewDays": false,
+        "riskOrder": false
+    },
+    "roomCount": 1,
+    "roomDesc": "",
+    "roomId": 291096956,
+    "roomName": "安怡大床房（采光明亮-智能客控-小冰箱）[百亿补贴]",
+    "roomNightPriceModels": [
+        {
+            "date": 1797350400000,
+            "dateStr": "2026-12-16 00:00:00",
+            "hasRefunded": false,
+            "orderBasePriceModel": {
+                "amountDetailList": [],
+                "bizPromotionDetails": [
+                    {
+                        "additionalText": "",
+                        "bizMoney": {
+                            "originalPrice": 1000,
+                            "originalPriceLocal": 0,
+                            "price": 1000,
+                            "priceDesc": "",
+                            "priceLocal": 0,
+                            "showOriginalPrice": false
+                        },
+                        "bizPromotionType": 1,
+                        "hoverText": "",
+                        "hoverType": 0,
+                        "promotionId": 1342857567,
+                        "promotionType": 0,
+                        "showPattern": 0,
+                        "tagName": {
+                            "tagInfo": "马上来财",
+                            "tagInfo4En": "马上来财"
+                        }
+                    },
+                    {
+                        "additionalText": "",
+                        "bizMoney": {
+                            "originalPrice": 8831,
+                            "originalPriceLocal": 0,
+                            "price": 8831,
+                            "priceDesc": "",
+                            "priceLocal": 0,
+                            "showOriginalPrice": false
+                        },
+                        "bizPromotionType": 1,
+                        "hoverText": "",
+                        "hoverType": 0,
+                        "promotionId": 1432173487,
+                        "promotionType": 0,
+                        "showPattern": 0,
+                        "tagName": {
+                            "tagInfo": "黑金会员8.5折",
+                            "tagInfo4En": "黑金会员8.5折"
+                        }
+                    },
+                    {
+                        "additionalText": "",
+                        "bizMoney": {
+                            "originalPrice": 2944,
+                            "originalPriceLocal": 0,
+                            "price": 2944,
+                            "priceDesc": "",
+                            "priceLocal": 0,
+                            "showOriginalPrice": false
+                        },
+                        "bizPromotionType": 2,
+                        "hoverText": "",
+                        "hoverType": 0,
+                        "promotionId": 1603069913,
+                        "promotionType": 0,
+                        "showPattern": 0,
+                        "tagName": {
+                            "tagInfo": "美团神券",
+                            "tagInfo4En": "美团神券"
+                        }
+                    },
+                    {
+                        "additionalText": "",
+                        "bizMoney": {
+                            "originalPrice": 17073,
+                            "originalPriceLocal": 0,
+                            "price": 17073,
+                            "priceDesc": "",
+                            "priceLocal": 0,
+                            "showOriginalPrice": false
+                        },
+                        "bizPromotionType": 1,
+                        "hoverText": "",
+                        "hoverType": 0,
+                        "promotionId": 72057594125729680,
+                        "promotionType": 0,
+                        "showPattern": 0,
+                        "tagName": {
+                            "tagInfo": "天天特价",
+                            "tagInfo4En": "Basic Deal"
+                        }
+                    }
+                ],
+                "commission": {
+                    "originalPrice": 8028,
+                    "originalPriceLocal": 0,
+                    "price": 8028,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "floorAwardPrice": null,
+                "floorPrice": {
+                    "originalPrice": 58872,
+                    "originalPriceLocal": 0,
+                    "price": 29024,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": true
+                },
+                "kickOutPrice": {
+                    "originalPrice": 0,
+                    "originalPriceLocal": 0,
+                    "price": 0,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "preSettlementInfo": {
+                    "partnerIncome": "￥266.83",
+                    "refundByMoneyList": [],
+                    "statementPeriod": ""
+                },
+                "promotionPrice": {
+                    "originalPrice": 29848,
+                    "originalPriceLocal": 0,
+                    "price": 29848,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                },
+                "salePrice": {
+                    "originalPrice": 66900,
+                    "originalPriceLocal": 0,
+                    "price": 37052,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": true
+                },
+                "subRatio": {
+                    "originalPrice": 1200,
+                    "originalPriceLocal": 0,
+                    "price": 1200,
+                    "priceDesc": "",
+                    "priceLocal": 0,
+                    "showOriginalPrice": false
+                }
+            },
+            "paymentUnitId": "3813925255700663025"
+        }
+    ],
+    "roomNo": "",
+    "rpCustomName": "",
+    "rpInfo": "【不含早】2026-12-16 18:00:00前可取消",
+    "rpServiceInfoes": [
+        {
+            "breakfastDate": 1797350400000,
+            "breakfastDateStr": "2026-12-16 00:00:00",
+            "paymentUnitId": 3813925255700663000,
+            "serviceItemNum": 0,
+            "serviceItemType": 0,
+            "serviceName": "",
+            "serviceSwitch": 0,
+            "serviceType": 0,
+            "specBreak": 1
+        }
+    ],
+    "secondConfirmStatus": 0,
+    "serviceFeeList": [
+        {
+            "complexDescMap": null,
+            "extraDescHover": "",
+            "extraDescUrl": "",
+            "feeItemName": "订单通推广费",
+            "feeItemType": "ADV_CPS_INCOME",
+            "feeRateDescText": "",
+            "price": "17.41",
+            "priceDescText": "¥ 17.41（商家承担，结算时随单扣除）"
+        }
+    ],
+    "showCommision": true,
+    "showFloor": false,
+    "showRedPackage": 0,
+    "showRefuseButton": false,
+    "showRoomNightPreCalculate": false,
+    "showRoomNumDefault": false,
+    "showVIPTag": 1,
+    "signInboundTmcAgreement": false,
+    "sourceOrderId": "C26121600000021",
+    "specialInvoiceTrialOrder": false,
+    "status": "ACCEPTED",
+    "superGroup": false,
+    "superGroupGoodsName": "",
+    "tags": [
+        {
+            "color": "#0590FB",
+            "enTitle": "",
+            "extendInfo": {
+                "content": "<ul style=\"font-size: 12px; word-break: break-all; padding-left: 20px;\"><li>若客人索取发票，请贵酒店开具，开票金额可在订单详情页查询</li><li>依国家法律要求，商家有义务为消费者提供正式发票</li><li>为不影响您的HOS权益及流量曝光，请履约为客人开具发票</li></ul>",
+                "enContent": "",
+                "popover": true,
+                "title": ""
+            },
+            "outline": true,
+            "tagType": 41,
+            "title": "酒店开发票"
+        },
+        {
+            "color": "#0590FB",
+            "enTitle": "",
+            "extendInfo": null,
+            "outline": true,
+            "tagType": 30,
+            "title": "住客权益"
+        },
+        {
+            "color": "#FF8208",
+            "enTitle": "",
+            "extendInfo": {
+                "content": "该订单为订单通美团全站推广产生的订单",
+                "enContent": "",
+                "popover": true,
+                "title": ""
+            },
+            "outline": true,
+            "tagType": 38,
+            "title": "订单通美团全站"
+        }
+    ],
+    "taskCount": null,
+    "taskCreateTime": null,
+    "taskCreateTimeString": "",
+    "taskType": null,
+    "thirdFrom": null,
+    "thirdPartner": false,
+    "timelyConfirm": false,
+    "timeoutRefundSendMsgBtn": false,
+    "tmcInvoiceLabel": false,
+    "todayCheckIn": true,
+    "totalFee": 30158,
+    "totalOriginFloorPrice": 58872,
+    "touristMark": 0,
+    "traceRoom": 0,
+    "transformOrderMark": 1,
+    "type": 4,
+    "urgent": 0,
+    "userId": 80319928,
+    "veilGoodsInfo": {
+        "directionalDisplay": true,
+        "displayRuleList": [
+            "白金及以上专享",
+            "老客专享",
+            "风控用户不可见"
+        ],
+        "displayTitle": "专客专享规则，部分用户可见",
+        "subDesc": "如有问题请咨询商务经理"
+    },
+    "verifyStatus": 1,
+    "visitorExpired": false,
+    "visitors": []
+}

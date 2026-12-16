@@ -9,6 +9,7 @@ import {
 } from '../../../src/services/protocols/meituanProtocol';
 import { cleanChannelOrder } from '../../../src/services/protocols';
 import { buildImportPayloadFromUnifiedOrder } from '../../../src/utils/template/orderPayloadTransformer';
+import { renderRemarkFromVariables } from '../../../src/utils/template/orderPayloadTransformer';
 import type { ChannelProtocolSchema } from '../../../src/types/template';
 
 describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
@@ -515,8 +516,171 @@ describe('meituanProtocol (Channel Protocol & Unified Import Baseline)', () => {
     });
   });
 
-  describe('cleanChannelOrder (Channel Router)', () => {
-    it('should dispatch MEITUAN channel code to cleanMeituanOrder', () => {
+  describe('multi-rights wildcard projection (权益列表全量渲染)', () => {
+    /** 通用权益模板：方案落地形态 {{#if hasRights}}权益：{{data.rightsNames.*}}{{/if}} */
+    const RIGHTS_TEMPLATE = '{{#if hasRights}}权益：{{data.rightsNames.*}}{{/if}}';
+
+    it('真实夹具订单 (meituanRealOrder.json) 无权益时应输出空串并回退原始备注', () => {
+      const rawPayload = JSON.parse(
+        readFileSync(resolve(__dirname, '../../fixtures/meituanRealOrder.json'), 'utf-8')
+      );
+      // 该真实订单为已取消单，权益列表为空
+      expect(rawPayload.data.rightsModelList).toEqual([]);
+
+      const vars = cleanMeituanOrder(rawPayload).getTemplateVariables();
+      expect(vars['hasRights']).toBe(false);
+      expect(vars['是否含权益']).toBe(false);
+      expect(vars['rightsDesc']).toBe('');
+      expect(vars['rightsNames']).toBe('');
+
+      expect(renderRemarkFromVariables(vars, RIGHTS_TEMPLATE, '')).toBe('');
+      expect(renderRemarkFromVariables(vars, RIGHTS_TEMPLATE, '客人原始备注')).toBe('客人原始备注');
+    });
+
+    it('真实夹具订单 (meituanRescheduleDetail.json) 权益描述为空时 rightsNames 仍应命中', () => {
+      // 真实改期单：rightsModelList 含「无忧取消」权益，但 rightsServiceDesc 为空串
+      const rawPayload = JSON.parse(
+        readFileSync(resolve(__dirname, '../../fixtures/meituanRescheduleDetail.json'), 'utf-8')
+      );
+      expect(rawPayload.data.rightsNames).toEqual(['无忧取消']);
+      expect(rawPayload.data.rightsModelList[0].rightsServiceDesc).toBe('');
+
+      const vars = cleanMeituanOrder(rawPayload).getTemplateVariables();
+      expect(vars['hasRights']).toBe(true);
+      expect(vars['是否含权益']).toBe(true);
+      // 描述为空串，通配符投影过滤空值后为空
+      expect(vars['rightsDesc']).toBe('');
+      // 名称列表不受影响，方案模板仍可正常渲染权益行
+      expect(vars['rightsNames']).toBe('无忧取消');
+      expect(vars['权益名称']).toBe('无忧取消');
+
+      expect(renderRemarkFromVariables(vars, RIGHTS_TEMPLATE, '')).toBe('权益：无忧取消');
+    });
+
+    it('真实夹具订单 (meituan028466.json) 4 项权益应全量提取名称与描述 (、拼接)', () => {
+      // 2026-12-16 真实在住单，平铺报文（无 data 包裹层），4 项权益描述均非空
+      const rawPayload = JSON.parse(
+        readFileSync(resolve(__dirname, '../../fixtures/meituan028466.json'), 'utf-8')
+      );
+
+      const vars = cleanMeituanOrder(rawPayload).getTemplateVariables();
+      expect(vars['hasRights']).toBe(true);
+      expect(vars['是否含权益']).toBe(true);
+      expect(vars['rightsNames']).toBe('免费兑早餐、延迟退房、提前入住、住就送·外卖券');
+      expect(vars['权益名称']).toBe('免费兑早餐、延迟退房、提前入住、住就送·外卖券');
+      expect(vars['rightsDesc']).toBe(
+        '2026/12/17 提供 2 份、延迟退房至 14:00，共 1 间、最多提前4小时，共 1 间、用户入住后，系统发放1张10元外卖券'
+      );
+      expect(vars['特色权益']).toBe(
+        '2026/12/17 提供 2 份、延迟退房至 14:00，共 1 间、最多提前4小时，共 1 间、用户入住后，系统发放1张10元外卖券'
+      );
+
+      // 权益描述全量模板（rightsServiceDesc 为美团权益详情的权威展示字段）
+      const descTemplate = '{{#if hasRights}}权益：{{data.rightsModelList[*].rightsServiceDesc}}{{/if}}';
+      expect(
+        renderRemarkFromVariables(vars, descTemplate, '')
+      ).toBe('权益：2026/12/17 提供 2 份、延迟退房至 14:00，共 1 间、最多提前4小时，共 1 间、用户入住后，系统发放1张10元外卖券');
+      expect(renderRemarkFromVariables(vars, RIGHTS_TEMPLATE, '')).toBe(
+        '权益：免费兑早餐、延迟退房、提前入住、住就送·外卖券'
+      );
+    });
+
+    it('端到端验收：极简单行模板「入离日期|底价|权益」在三份真实夹具上的渲染形态', () => {
+      // 用户确认的配置模板：变体 B（极简单行），无权益时「| 权益:…」段整体消失
+      const compactTemplate =
+        '{{入住离店日期}} | ¥{{结算底价}}{{#if hasRights}} | 权益：{{data.rightsNames.*}}{{/if}}';
+      const loadFixture = (name: string) =>
+        JSON.parse(readFileSync(resolve(__dirname, `../../fixtures/${name}`), 'utf-8'));
+
+      // ① meituan028466.json：4 项权益在住单
+      const vars4Rights = cleanMeituanOrder(loadFixture('meituan028466.json')).getTemplateVariables();
+      expect(renderRemarkFromVariables(vars4Rights, compactTemplate, '')).toBe(
+        '2026-12-16至2026-12-17 | ¥290.24 | 权益：免费兑早餐、延迟退房、提前入住、住就送·外卖券'
+      );
+
+      // ② meituanRescheduleDetail.json：1 项权益改期单（描述为空，rightsNames 命中）
+      const varsReschedule = cleanMeituanOrder(loadFixture('meituanRescheduleDetail.json')).getTemplateVariables();
+      expect(renderRemarkFromVariables(varsReschedule, compactTemplate, '')).toBe(
+        '2026-07-31至2026-08-01 | ¥414.00 | 权益：无忧取消'
+      );
+
+      // ③ meituanRealOrder.json：无权益取消单，「| 权益：…」段整体消失
+      const varsNoRights = cleanMeituanOrder(loadFixture('meituanRealOrder.json')).getTemplateVariables();
+      expect(renderRemarkFromVariables(varsNoRights, compactTemplate, '')).toBe(
+        '2026-09-29至2026-09-30 | ¥295.40'
+      );
+    });
+
+    const multiRightsPayload = {
+      ...MEITUAN_RAW_SAMPLE_ORDER,
+      data: {
+        ...MEITUAN_RAW_SAMPLE_ORDER.data,
+        rightsModelList: [
+          {
+            rightsCode: 'YCTF',
+            rightsId: '6000',
+            rightsName: '延迟退房',
+            rightsServiceDesc: '延迟退房至 14:00，共 1 间',
+            rightsItemModelList: [],
+          },
+          {
+            rightsCode: 'ZWJF',
+            rightsId: '6001',
+            rightsName: '双早',
+            rightsServiceDesc: '含双人自助早餐',
+            rightsItemModelList: [],
+          },
+          {
+            rightsCode: 'JPSJ',
+            rightsId: '6002',
+            rightsName: '机场接送',
+            rightsServiceDesc: '免费接送机服务 1 次',
+            rightsItemModelList: [],
+          },
+        ],
+        rightsNames: ['延迟退房', '双早', '机场接送'],
+      },
+    };
+
+    it('rightsDesc 应以通配符投影全量提取所有权益项描述 (、拼接)', () => {
+      const vars = cleanMeituanOrder(multiRightsPayload).getTemplateVariables();
+      expect(vars['rightsDesc']).toBe('延迟退房至 14:00，共 1 间、含双人自助早餐、免费接送机服务 1 次');
+      expect(vars['特色权益']).toBe('延迟退房至 14:00，共 1 间、含双人自助早餐、免费接送机服务 1 次');
+      expect(vars['rightsNames']).toBe('延迟退房、双早、机场接送');
+      expect(vars['权益名称']).toBe('延迟退房、双早、机场接送');
+      expect(vars['hasRights']).toBe(true);
+      expect(vars['是否含权益']).toBe(true);
+    });
+
+    it('{{#if hasRights}}权益：{{data.rightsNames.*}}{{/if}} 模板应整体拼接渲染全部权益', () => {
+      const channelOrder = cleanMeituanOrder(multiRightsPayload);
+      const remark = renderRemarkFromVariables(channelOrder.getTemplateVariables(), RIGHTS_TEMPLATE, '');
+      expect(remark).toBe('权益：延迟退房、双早、机场接送');
+    });
+
+    it('无权益订单渲染该模板时应输出空串并回退原始备注', () => {
+      const noRightsPayload = {
+        ...MEITUAN_RAW_SAMPLE_ORDER,
+        data: {
+          ...MEITUAN_RAW_SAMPLE_ORDER.data,
+          rightsModelList: [],
+          rightsNames: [],
+        },
+      };
+      const channelOrder = cleanMeituanOrder(noRightsPayload);
+      const vars = channelOrder.getTemplateVariables();
+      expect(vars['hasRights']).toBe(false);
+      expect(vars['rightsDesc']).toBe('');
+      expect(vars['rightsNames']).toBe('');
+
+      const template = '{{#if hasRights}}权益：{{data.rightsNames.*}}{{/if}}';
+      expect(renderRemarkFromVariables(vars, RIGHTS_TEMPLATE, '')).toBe('');
+      // 整体模板渲染为空时，renderRemarkFromVariables 应回退至渠道原始备注
+      expect(renderRemarkFromVariables(vars, RIGHTS_TEMPLATE, '客人原始备注')).toBe('客人原始备注');
+    });
+  });
+
+  describe('cleanChannelOrder (Channel Router)', () => {    it('should dispatch MEITUAN channel code to cleanMeituanOrder', () => {
       const channelOrder = cleanChannelOrder('MEITUAN', MEITUAN_RAW_SAMPLE_ORDER);
       expect(channelOrder).toBeInstanceOf(MeituanOrderProtocol);
       expect(channelOrder.channelCode).toBe('MEITUAN');

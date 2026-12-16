@@ -324,8 +324,8 @@ export const MEITUAN_RAW_SAMPLE_ORDER = {
 export const DEFAULT_MEITUAN_PROTOCOL_SCHEMA: ChannelProtocolSchema = {
   channelId: 'meituan',
   channelCode: 'MEITUAN',
-  version: '2026.09',
-  updatedAt: '2026-09-16 12:00:00',
+  version: '2026.12',
+  updatedAt: '2026-12-16 12:00:00',
   fields: [
     // 1. 基础信息
     {
@@ -546,11 +546,21 @@ export const DEFAULT_MEITUAN_PROTOCOL_SCHEMA: ChannelProtocolSchema = {
     {
       key: 'rightsDesc',
       label: '特色权益',
-      path: 'data.rightsModelList[0].rightsServiceDesc',
+      path: 'data.rightsModelList[*].rightsServiceDesc',
       category: 'rights',
       transform: 'string',
       sampleValue: '延迟退房至 14:00，共 1 间',
-      description: '如延迟退房等会员专享礼遇',
+      description: '全部附加权益描述 (多项权益以、拼接，如延迟退房等会员专享礼遇)',
+      enabled: true,
+    },
+    {
+      key: 'rightsNames',
+      label: '权益名称',
+      path: 'data.rightsNames.*',
+      category: 'rights',
+      transform: 'string',
+      sampleValue: '延迟退房',
+      description: '全部附加权益名称列表 (多项权益以、拼接)',
       enabled: true,
     },
     {
